@@ -17,6 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import update  # noqa: E402 - after the path fix so it imports from the bundle
+
 FROZEN = bool(getattr(sys, "_MEIPASS", None))
 
 
@@ -173,7 +175,6 @@ def main(argv):
 
     import server
     import store
-    import update
 
     server.set_asset_dir(asset_dir())
     store.init()
@@ -185,6 +186,9 @@ def main(argv):
     print("[chessreview] listening on", url)
 
     threading.Thread(target=_auto_update, daemon=True).start()
+    # Pull games in on launch, then keep watching for games finished while the
+    # app is open so they can be reviewed straight away.
+    server.start_autosync()
 
     if headless:
         print("[chessreview] headless mode: open the URL above. Ctrl+C to stop.")
@@ -215,7 +219,7 @@ def main(argv):
         server.watch(grace=25.0)
 
     server.stop_jobs()
-    httpd.shutdown()
+    httpd.shutdown()  # background sync is a daemon thread and ends with the process
     # A downloaded update swaps itself in once this process is gone, so the next
     # launch is already the new version.
     print("[chessreview]", update.apply_on_exit())

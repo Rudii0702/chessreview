@@ -25,7 +25,11 @@
   --forced: #8b8987;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(38, 36, 33, .06), 0 2px 8px rgba(38, 36, 33, .05);
-  --board-max: min(620px, calc(100vh - 330px), calc(100vw - 700px));
+  /* The height term also has to leave room for the evaluation graph below the
+     board, or the column overflows on a default-size window. The 300px floor
+     keeps the board usable in a short window; the column scrolls instead of
+     shrinking the board into a postage stamp. */
+  --board-max: max(300px, min(620px, calc(100vh - 372px), calc(100vw - 700px)));
   --board-size: calc(var(--board-max) - 31px);
 }
 
@@ -259,7 +263,11 @@ input, select { font-family: inherit; }
   gap: 7px;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* A short window scrolls this column instead of cutting the board or the
+     evaluation graph off. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .player-row {
@@ -438,7 +446,15 @@ input, select { font-family: inherit; }
   padding: 11px 12px;
 }
 
-.report-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
+.report-col {
+  display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  /* Coach, review and move list scroll together when the window is short, so
+     nothing in this column is ever cut off. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.report-col > .card { flex: 0 0 auto; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
 .card-title {
   font-size: 11px;
@@ -518,6 +534,8 @@ input, select { font-family: inherit; }
   white-space: pre-wrap;
 }
 .coach-actions { display: flex; gap: 6px; }
+/* Book moves drop the "Show best move" button, so the remaining one fills the row. */
+.coach-actions > .btn { flex: 1 1 0; }
 
 /* ---------------------------------------------------------------- accuracy */
 

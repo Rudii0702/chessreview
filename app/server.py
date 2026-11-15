@@ -120,6 +120,62 @@ def _sync(site, max_games):
     return {"added": added, "fetched": len(games)}
 
 
+# Background sync, so a game finished while the app is open shows up without
+# anyone pressing Sync. The UI watches `seq` on its existing heartbeat.
+AUTOSYNC_INTERVAL = 60.0
+AUTOSYNC = {"seq": 0, "added": 0, "at": 0.0, "error": ""}
+AUTOSYNC_LOCK = threading.Lock()
+
+
+def autosync_pass(max_games=32):
+    """One quiet sweep over every configured site. Never raises."""
+    if not AUTOSYNC_LOCK.acquire(blocking=False):
+        return 0  # a pass is already running
+    try:
+        cfg = _settings()
+        sites = [s for s in ("chesscom", "lichess") if (cfg.get(s) or "").strip()]
+        if not sites:
+            return 0
+        added = 0
+        for site in sites:
+            try:
+                added += _sync(site, max_games).get("added", 0)
+            except Exception as exc:  # noqa: BLE001 - offline is normal, keep going
+                AUTOSYNC["error"] = str(exc)[:160]
+                print("[chessreview] auto-sync %s: %s" % (site, exc))
+        AUTOSYNC["at"] = time.time()
+        if added:
+            AUTOSYNC["seq"] += 1
+            AUTOSYNC["added"] = added
+            print("[chessreview] auto-sync added %d game(s)" % added)
+        return added
+    finally:
+        AUTOSYNC_LOCK.release()
+
+
+def start_autosync(first=4.0, interval=AUTOSYNC_INTERVAL):
+    """Sync once shortly after launch, then keep polling in the background."""
+    def loop():
+        time.sleep(first)
+        # Runs until the process exits: this is a daemon thread, so it is killed
+        # with the app rather than needing its own shutdown handshake.
+        while True:
+            wait = interval
+            try:
+                autosync_pass()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            if AUTOSYNC["error"]:
+                # a site that just failed is not worth asking again in a minute
+                wait = max(interval, 300.0)
+                AUTOSYNC["error"] = ""
+            time.sleep(wait)
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread
+
+
 def _run_job(job_id, game_id, depth, engine_path):
     job = JOBS[job_id]
     try:
@@ -238,6 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                     "classOrder": analyze.CLASS_ORDER,
                     "classLabel": analyze.CLASS_LABEL,
                     "version": version.__version__,
+                    "syncSeq": AUTOSYNC["seq"],
                 })
             if path == "/api/update":
                 return self._json(200, update.check(force="force=1" in self.path))
@@ -348,7 +405,8 @@ class Handler(BaseHTTPRequestHandler):
                 if LAST_PING["t"] is None:
                     print("[chessreview] UI connected")
                 LAST_PING["t"] = time.time()
-                return self._json(200, {"ok": True})
+                return self._json(200, {"ok": True, "syncSeq": AUTOSYNC["seq"],
+                                       "newGames": AUTOSYNC["added"]})
             if path == "/api/quit":
                 LAST_PING["t"] = 0
                 return self._json(200, {"ok": True})

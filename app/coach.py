@@ -575,10 +575,9 @@ def explain(entry, before, after, move, best_move, punish, opening_name, pv=None
 
     text = " ".join(p.strip() for p in parts if p and p.strip())
     text = text.replace("  ", " ").replace(" .", ".")
-    # The engine's continuation. Shown for book moves too, so "Show best move"
-    # always has a line to explain; the heading calls it the engine's pick, which
-    # never credits the player for theory.
-    line = narrate_line(before, pv or [], limit=6)
+    # The engine's continuation. A book move has none: theory is not an engine
+    # pick, so there is no "best move" to show (and never an arrow to one).
+    line = [] if cls == "book" else narrate_line(before, pv or [], limit=6)
     return {"title": TITLES.get(cls, cls.title()), "text": text,
             "detail": _detail(entry, facts, opening_name),
             "notes": {"played": describe_move(before, move), "line": line}}

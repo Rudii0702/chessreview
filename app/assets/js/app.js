@@ -25,7 +25,7 @@ const state = {
   settings: {}, games: [], game: null, moves: [], fens: [], report: null,
   ply: 0, flipped: false, site: 'all', query: '',
   showBest: false, showDetail: false, step: null, lineFens: null,
-  pieceEls: new Map(), sqEls: {}, busy: false,
+  pieceEls: new Map(), sqEls: {}, busy: false, syncSeq: null,
 };
 
 // ------------------------------------------------------------------ api
@@ -249,8 +249,11 @@ function addArrow(svg, uci, colour, opacity) {
   svg.appendChild(group);
 }
 
+// Book moves have no engine line: theory is not an engine pick, so there is no
+// "best move" to walk through or draw. Older stored reviews still carry one.
 function lineOf(mv) {
-  return (mv && mv.coach && mv.coach.notes && mv.coach.notes.line) || null;
+  if (!mv || mv.class === 'book') return null;
+  return (mv.coach && mv.coach.notes && mv.coach.notes.line) || null;
 }
 
 function currentStep() {
@@ -310,7 +313,7 @@ function drawArrows() {
   if (!state.showBest) return;
 
   const mv = state.report.moves[state.ply - 1];
-  if (!mv || !mv.bestUci) return;
+  if (!mv || mv.class === 'book' || !mv.bestUci) return;
   addArrow(svg, mv.bestUci, mv.bestUci === mv.uci ? '#81b64c' : '#7fa7d0', 0.9);
 }
 
@@ -640,12 +643,13 @@ function renderNotes(mv) {
   const notes = coach.notes;
   if (!notes) { box.textContent = coach.detail || ''; return; }
 
-  if (state.step !== null && notes.line && notes.line.length) {
+  const bookMove = !!mv && mv.class === 'book';
+  if (!bookMove && state.step !== null && notes.line && notes.line.length) {
     box.innerHTML = stepHtml(notes.line, state.step);
     return;
   }
 
-  if (state.showBest && notes.line && notes.line.length) {
+  if (!bookMove && state.showBest && notes.line && notes.line.length) {
     const first = notes.line[0];
     const rest = notes.line.slice(1);
     let html = '<div class="note-head">Engine\u2019s pick: <b>' + esc(first.san) + '</b>' +
@@ -663,7 +667,8 @@ function renderNotes(mv) {
   // Explain on its own: why this move got the label it did, what it did on the
   // board, and how the engine saw it continuing (or what it wanted instead).
   const played = notes.played || [];
-  const line = notes.line || [];
+  // Book moves: no engine continuation, even if an older review stored one.
+  const line = bookMove ? [] : (notes.line || []);
   const label = LABEL[mv.class] || coach.title || 'this move';
   let html = '<div class="note-head">Why it\u2019s ' + esc(label) + '</div>';
   const reason = classReason(mv);
@@ -712,6 +717,13 @@ function renderCoach() {
   if (!mv) return;
   // The card picks up the colour of the move being reviewed.
   $('#coachCard').style.borderTopColor = CLASS_COLOR[mv.class] || '';
+  // A book move has no "best move" to offer: take the button out of the row
+  // entirely (Explain stretches to fill it) and put it back on the next move
+  // that is not theory.
+  const bookMove = mv.class === 'book';
+  const bestBtn = $('#showBestBtn');
+  bestBtn.style.display = bookMove ? 'none' : '';
+  bestBtn.textContent = state.showBest ? 'Hide best move' : 'Show best move';
   title.innerHTML = '<span class="text-' + mv.class + '">' + (LABEL[mv.class] || '') + '</span>' +
     ' &middot; ' + esc(mv.num) + (mv.color === 'white' ? '.' : '...') + ' ' + esc(mv.san);
   text.textContent = mv.coach.text;
@@ -1116,9 +1128,29 @@ function wire() {
 }
 
 function startPing() {
-  const ping = () => fetch('/api/ping', { method: 'POST' }).catch(() => {});
+  const ping = async () => {
+    try {
+      const res = await fetch('/api/ping', { method: 'POST' });
+      if (!res.ok) return;
+      const info = await res.json();
+      if (typeof info.syncSeq !== 'number') return;
+      if (state.syncSeq === null) { state.syncSeq = info.syncSeq; return; }
+      if (info.syncSeq === state.syncSeq) return;
+      state.syncSeq = info.syncSeq;
+      await onAutoSync(info.newGames || 0);
+    } catch (e) { /* server gone; the window is closing anyway */ }
+  };
   ping();
   setInterval(ping, 4000);
+}
+
+// The server syncs in the background. When it finds something new, put it in the
+// list without yanking the user out of whatever they were reviewing.
+async function onAutoSync(added) {
+  await refreshGames();
+  if (!state.game && state.games.length) await selectGame(state.games[0].id);
+  toast(added === 1 ? 'New game synced \u2014 ready to review'
+                    : added + ' new games synced', 'ok');
 }
 
 async function init() {
@@ -1131,6 +1163,7 @@ async function init() {
     applyTheme(boot.settings.theme);
     applyLook();
     state.games = boot.games;
+    state.syncSeq = typeof boot.syncSeq === 'number' ? boot.syncSeq : 0;
     setEngineChip(boot.engine);
     $('#depthSelect').value = String(boot.settings.depth || 18);
     renderGames();
