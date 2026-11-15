@@ -1,5 +1,5 @@
 # Runtime
-chess==1.999            # python-chess, imported as `chess`
+chess==1.11.2           # python-chess, imported as `chess`
 pywebview==6.2.1
 pythonnet==3.2.1
 
