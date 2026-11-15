@@ -21,15 +21,28 @@ jobs:
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller python-chess pywebview
+          pip install -r requirements.txt
+          python -c "import chess, webview, PyInstaller; print('chess', chess.__version__)"
 
       - name: Fetch Stockfish
         shell: pwsh
         run: |
-          curl -L -o sf.zip https://github.com/official-stockfish/Stockfish/releases/latest/download/stockfish-windows-x86-64-avx2.zip
+          # Ask GitHub for the asset name instead of guessing it: Stockfish
+          # renamed its Windows archives (the old "-avx2" name is gone), and a
+          # hard-coded URL turns that into a 404.
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/official-stockfish/Stockfish/releases/latest' -Headers @{ 'User-Agent' = 'chessreview-build' }
+          Write-Host "Stockfish release: $($release.tag_name)"
+          $asset = $release.assets | Where-Object { $_.name -like '*windows*x86-64*.zip' } | Select-Object -First 1
+          if (-not $asset) {
+            Write-Host 'Assets in this release:'
+            $release.assets | ForEach-Object { Write-Host " - $($_.name)" }
+            throw 'no x86-64 Windows Stockfish archive in the latest release'
+          }
+          Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile sf.zip
           Expand-Archive -Path sf.zip -DestinationPath sf -Force
           $engine = Get-ChildItem -Path sf -Recurse -Filter 'stockfish*.exe' | Select-Object -First 1
-          if (-not $engine) { throw 'no stockfish exe in the archive' }
+          if (-not $engine) { throw 'no stockfish exe inside the archive' }
           New-Item -ItemType Directory -Force -Path vendor\stockfish | Out-Null
           Copy-Item $engine.FullName vendor\stockfish\stockfish.exe
           Get-ChildItem vendor\stockfish | Select-Object Name, Length
