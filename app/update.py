@@ -1,0 +1,179 @@
+"""Self-update from GitHub Releases.
+
+Downloads the newest published .exe in the background, then swaps it in when the
+app quits: Windows refuses to overwrite a running executable, so the swap is done
+by a tiny detached script once the process is gone. Nothing is asked of the user
+beyond closing the app as they normally would.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+import store
+import version
+
+API = "https://api.github.com/repos/%s/releases/latest"
+UA = "ChessReview-Updater"
+CHECK_INTERVAL = 6 * 3600  # GitHub allows 60 anonymous calls an hour per IP
+
+STATE = {"checked": 0.0, "latest": "", "available": False, "url": "", "size": 0,
+         "notes": "", "downloaded": "", "downloading": False, "error": ""}
+_lock = threading.Lock()
+
+
+def _tuple(text):
+    parts = []
+    for piece in str(text).lstrip("vV").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def cleanup():
+    """Remove the previous update script and any partial download."""
+    folder = updates_dir()
+    for name in os.listdir(folder):
+        if name == "apply-update.cmd" or name.endswith(".part"):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass  # still running, or locked; next launch tries again
+
+
+def updates_dir():
+    path = os.path.join(store.data_dir(), "updates")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def check(force=False):
+    """Ask GitHub for the newest release. Cached for a few hours."""
+    with _lock:
+        fresh = time.time() - STATE["checked"] < CHECK_INTERVAL
+        busy = STATE["downloading"]
+        cached = dict(STATE)
+    if not busy:
+        cleanup()
+    if not force and fresh and cached["checked"]:
+        return cached
+    repo = version.REPO
+    result = dict(STATE)
+    try:
+        req = urllib.request.Request(API % repo, headers={
+            "User-Agent": UA, "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=8) as res:
+            data = json.load(res)
+        tag = data.get("tag_name") or ""
+        asset = next((a for a in data.get("assets", [])
+                      if (a.get("name") or "").lower().endswith(".exe")), None)
+        newer = bool(asset) and _tuple(tag) > _tuple(version.__version__)
+        result.update({
+            "checked": time.time(),
+            "latest": str(tag).lstrip("vV"),
+            "available": newer,
+            "url": (asset or {}).get("browser_download_url", ""),
+            "size": int((asset or {}).get("size") or 0),
+            "notes": (data.get("body") or "")[:600],
+            "error": "",
+        })
+    except Exception as exc:  # noqa: BLE001 - offline is normal
+        result.update({"checked": time.time(), "error": str(exc)[:200],
+                       "available": False})
+    with _lock:
+        STATE.update(result)
+        return dict(STATE)
+
+
+def _target_path(ver):
+    return os.path.join(updates_dir(), "ChessReview-%s.exe" % (ver or "latest"))
+
+
+def download(url=None, size=0):
+    """Fetch the release exe. Safe to call twice; the second call is a no-op."""
+    with _lock:
+        if STATE["downloading"]:
+            return dict(STATE)
+        if STATE["downloaded"] and os.path.exists(STATE["downloaded"]):
+            return dict(STATE)
+        STATE["downloading"] = True
+        dest = _target_path(STATE["latest"])
+        url = url or STATE["url"]
+        expected = size or STATE["size"]
+    part = dest + ".part"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=60) as res, open(part, "wb") as fh:
+            shutil.copyfileobj(res, fh, 1 << 20)
+        got = os.path.getsize(part)
+        if expected and got != expected:
+            raise IOError("download incomplete: %d of %d bytes" % (got, expected))
+        os.replace(part, dest)
+        with _lock:
+            STATE.update({"downloaded": dest, "downloading": False, "error": ""})
+    except Exception as exc:  # noqa: BLE001
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        with _lock:
+            STATE.update({"downloading": False, "error": str(exc)[:200]})
+    return dict(STATE)
+
+
+def start_download():
+    threading.Thread(target=download, daemon=True).start()
+
+
+def pending_update():
+    """Path of a fully downloaded update, if one is waiting to be installed."""
+    path = STATE["downloaded"]
+    return path if path and os.path.exists(path) else ""
+
+
+def install_script(target, new_file, pid):
+    """Write the detached swap script. Paths are baked in, so quoting is safe."""
+    script = os.path.join(updates_dir(), "apply-update.cmd")
+    body = [
+        "@echo off",
+        "setlocal",
+        'set "TARGET=%s"' % target,
+        'set "NEW=%s"' % new_file,
+        # Wait for this exact process to exit. Backslashes are doubled so the
+        # path inside the PowerShell string survives.
+        'powershell -NoProfile -Command "while (Get-Process -Id %d -ErrorAction'
+        ' SilentlyContinue) { Start-Sleep -Milliseconds 400 }"' % pid,
+        'copy /y "%NEW%" "%TARGET%" >nul 2>&1',
+        'if exist "%NEW%" del "%NEW%" >nul 2>&1',
+        # The script is not deleted from inside itself: cmd keeps reading the file
+        # as it runs, and removing it makes cmd print "the batch file cannot be
+        # found". It is overwritten by the next update and cleaned up on launch.
+        "exit /b 0",
+        "",
+    ]
+    with open(script, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write("\r\n".join(body))
+    return script
+
+
+def apply_on_exit():
+    """Schedule the swap for when this process exits. Returns a short status."""
+    new_file = pending_update()
+    if not new_file:
+        return "no update ready"
+    if not getattr(sys, "frozen", False):
+        return "development build; not replacing the running python"
+    script = install_script(sys.executable, new_file, os.getpid())
+    try:
+        subprocess.Popen(
+            ["cmd.exe", "/c", script],
+            creationflags=0x08000000 | 0x00000008,  # CREATE_NO_WINDOW | DETACHED_PROCESS
+            close_fds=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return "could not start updater: %s" % exc
+    return "update queued: %s" % os.path.basename(new_file)

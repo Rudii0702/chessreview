@@ -1,0 +1,26 @@
+# Build output
+build/
+dist/
+*.spec.bak
+
+# The engine is downloaded by CI and lives outside version control (100 MB of
+# someone else's source tree, and it would bloat every clone).
+vendor/stockfish/
+
+# Local data and generated reports
+backup/
+*.db
+*.db-wal
+*.db-shm
+prose_backup.json
+sweep*.json
+*.log
+
+# Local tooling
+threads/
+.freebuff/
+__pycache__/
+*.pyc
+.venv/
+venv/
+/*.png

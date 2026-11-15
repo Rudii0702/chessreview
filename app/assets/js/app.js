@@ -1,0 +1,1169 @@
+'use strict';
+
+const $ = (sel) => document.querySelector(sel);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const GLYPH = {
+  brilliant: '!!', great: '!', best: '\u2605', excellent: '\u2713', good: '\u2713',
+  book: '\u25a4', inaccuracy: '?!', mistake: '?', miss: '\u2717', blunder: '??', forced: '\u2192',
+};
+const LABEL = {
+  brilliant: 'Brilliant', great: 'Great', best: 'Best', excellent: 'Excellent', good: 'Good',
+  book: 'Book', inaccuracy: 'Inaccuracy', mistake: 'Mistake', miss: 'Miss', blunder: 'Blunder',
+  forced: 'Forced',
+};
+const REPORT_CLASSES = ['brilliant', 'great', 'best', 'excellent', 'good', 'book',
+  'inaccuracy', 'mistake', 'miss', 'blunder'];
+// chess.com's classification colours, mirrored from the CSS variables.
+const CLASS_COLOR = {
+  brilliant: '#1baca6', great: '#5b8bb0', best: '#81b64c', excellent: '#96bc4b',
+  good: '#7fa650', book: '#a88865', inaccuracy: '#f7c631', mistake: '#ffa459',
+  miss: '#ff7769', blunder: '#fa412d',
+};
+
+const state = {
+  settings: {}, games: [], game: null, moves: [], fens: [], report: null,
+  ply: 0, flipped: false, site: 'all', query: '',
+  showBest: false, showDetail: false, step: null, lineFens: null,
+  pieceEls: new Map(), sqEls: {}, busy: false,
+};
+
+// ------------------------------------------------------------------ api
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+  const res = await fetch(path, opts);
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+  if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+  return data;
+}
+
+let toastTimer = null;
+function toast(message, kind) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast' + (kind === 'ok' ? ' ok' : '');
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 4200);
+}
+
+// ------------------------------------------------------------------ board geometry
+
+function parseFen(fen) {
+  const rows = (fen || '').split(' ')[0].split('/');
+  const board = new Array(64).fill(null);
+  for (let r = 0; r < 8 && r < rows.length; r++) {
+    let f = 0;
+    for (const ch of rows[r]) {
+      if (ch >= '1' && ch <= '8') { f += parseInt(ch, 10); continue; }
+      if (f > 7) break;
+      board[r * 8 + f] = { type: ch.toLowerCase(), color: ch === ch.toUpperCase() ? 'w' : 'b' };
+      f++;
+    }
+  }
+  return board;
+}
+
+function sqFromName(name) {
+  if (!name || name.length < 2) return 0;
+  const file = name.charCodeAt(0) - 97;
+  const rank = parseInt(name[1], 10);
+  return (8 - rank) * 8 + file;
+}
+
+function displayToSq(col, row) {
+  return state.flipped ? (7 - row) * 8 + (7 - col) : row * 8 + col;
+}
+
+function sqToDisplay(sq) {
+  const file = sq % 8;
+  const rank = Math.floor(sq / 8);
+  return state.flipped ? { col: 7 - file, row: 7 - rank } : { col: file, row: rank };
+}
+
+const PIECE_FILES = { k: 'K', q: 'Q', r: 'R', b: 'B', n: 'N', p: 'P' };
+
+function pieceUrl(p) {
+  // The bundled set is the original two-tone naming; the alternatives use the
+  // usual wK/bK piece-set layout.
+  const set = state.settings.pieceSet || 'classic';
+  if (set === 'classic') return '/pieces/' + p.type + (p.color === 'w' ? 'lt' : 'dt') + '.svg';
+  return '/pieces/' + set + '/' + p.color + PIECE_FILES[p.type] + '.svg';
+}
+
+function pieceKey(p) { return p.color + p.type; }
+
+// A captured piece shrinks away instead of vanishing mid-animation.
+function fadeOutPiece(el) {
+  el.classList.add('gone');
+  setTimeout(() => el.remove(), 150);
+}
+
+function placeEl(el, sq) {
+  const { col, row } = sqToDisplay(sq);
+  el.style.transform = 'translate(' + (col * 100) + '%,' + (row * 100) + '%)';
+}
+
+// ------------------------------------------------------------------ rendering: board
+
+function renderSquares() {
+  const wrap = $('#squares');
+  wrap.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  state.sqEls = {};
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const sq = displayToSq(col, row);
+      const file = sq % 8;
+      const rank = Math.floor(sq / 8);
+      const div = document.createElement('div');
+      div.className = 'sq ' + ((file + rank) % 2 === 0 ? 'light' : 'dark');
+      div.dataset.sq = String(sq);
+      if (row === 7) {
+        const s = document.createElement('span');
+        s.className = 'coord file';
+        s.textContent = 'abcdefgh'[file];
+        div.appendChild(s);
+      }
+      if (col === 0) {
+        const s = document.createElement('span');
+        s.className = 'coord rank';
+        s.textContent = String(8 - rank);
+        div.appendChild(s);
+      }
+      frag.appendChild(div);
+      state.sqEls[sq] = div;
+    }
+  }
+  wrap.appendChild(frag);
+}
+
+function renderPieces(fen, animFrom, animTo) {
+  const target = parseFen(fen);
+  const layer = $('#pieces');
+
+  if (animFrom !== undefined && animFrom !== null && state.pieceEls.size) {
+    const el = state.pieceEls.get(animFrom);
+    if (el) {
+      const cap = state.pieceEls.get(animTo);
+      if (cap && cap !== el) { fadeOutPiece(cap); state.pieceEls.delete(animTo); }
+      state.pieceEls.delete(animFrom);
+      state.pieceEls.set(animTo, el);
+      placeEl(el, animTo);
+    }
+  }
+
+  for (let sq = 0; sq < 64; sq++) {
+    const want = target[sq];
+    const el = state.pieceEls.get(sq);
+    if (!want) {
+      if (el) { el.remove(); state.pieceEls.delete(sq); }
+      continue;
+    }
+    if (el && el.dataset.piece === pieceKey(want)) continue;
+    if (el) { el.remove(); state.pieceEls.delete(sq); }
+    const node = document.createElement('div');
+    node.className = 'piece';
+    node.dataset.piece = pieceKey(want);
+    node.style.backgroundImage = 'url("' + pieceUrl(want) + '")';
+    placeEl(node, sq);
+    layer.appendChild(node);
+    state.pieceEls.set(sq, node);
+  }
+}
+
+function highlight() {
+  Object.values(state.sqEls).forEach((el) => el.classList.remove('last', 'best', 'step'));
+  const step = currentStep();
+  if (step && step.uci) {
+    // Walking the engine line: the board shows that position, so only the
+    // line's own move is marked.
+    const sFrom = sqFromName(step.uci.slice(0, 2));
+    const sTo = sqFromName(step.uci.slice(2, 4));
+    [sFrom, sTo].forEach((sq) => { if (state.sqEls[sq]) state.sqEls[sq].classList.add('step'); });
+    return;
+  }
+  if (state.ply === 0) return;
+  const mv = state.moves[state.ply - 1];
+  if (!mv) return;
+  const from = sqFromName(mv.uci.slice(0, 2));
+  const to = sqFromName(mv.uci.slice(2, 4));
+  [from, to].forEach((sq) => { if (state.sqEls[sq]) state.sqEls[sq].classList.add('last'); });
+  if (state.report && state.showBest) {
+    const best = state.report.moves[state.ply - 1].bestUci;
+    if (best) {
+      const bTo = sqFromName(best.slice(2, 4));
+      if (state.sqEls[bTo]) state.sqEls[bTo].classList.add('best');
+    }
+  }
+}
+
+// chess.com's arrow: a thick rounded shaft with a wide triangular head.
+function addArrow(svg, uci, colour, opacity) {
+  const from = sqFromName(uci.slice(0, 2));
+  const to = sqFromName(uci.slice(2, 4));
+  if (from === undefined || to === undefined) return;
+  const a = center(from);
+  const b = center(to);
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (!len) return;
+  dx /= len; dy /= len;
+  const px = -dy;
+  const py = dx;
+
+  const headLen = Math.min(0.46, len * 0.5);
+  const headHalf = 0.30;
+  const start = { x: a.x + dx * 0.30, y: a.y + dy * 0.30 };
+  const tip = { x: b.x - dx * 0.08, y: b.y - dy * 0.08 };
+  const base = { x: tip.x - dx * headLen, y: tip.y - dy * headLen };
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const shaft = document.createElementNS(ns, 'line');
+  shaft.setAttribute('x1', start.x); shaft.setAttribute('y1', start.y);
+  shaft.setAttribute('x2', base.x); shaft.setAttribute('y2', base.y);
+  shaft.setAttribute('stroke', colour);
+  shaft.setAttribute('stroke-width', '0.155');
+  shaft.setAttribute('stroke-linecap', 'round');
+
+  const head = document.createElementNS(ns, 'polygon');
+  head.setAttribute('points', [
+    tip.x + ',' + tip.y,
+    (base.x + px * headHalf) + ',' + (base.y + py * headHalf),
+    (base.x - px * headHalf) + ',' + (base.y - py * headHalf),
+  ].join(' '));
+  head.setAttribute('fill', colour);
+
+  const group = document.createElementNS(ns, 'g');
+  group.setAttribute('opacity', opacity);
+  group.setAttribute('class', 'arrow');
+  group.appendChild(shaft);
+  group.appendChild(head);
+  svg.appendChild(group);
+}
+
+function lineOf(mv) {
+  return (mv && mv.coach && mv.coach.notes && mv.coach.notes.line) || null;
+}
+
+function currentStep() {
+  if (state.step === null || !state.report || state.ply === 0) return null;
+  const line = lineOf(state.report.moves[state.ply - 1]);
+  return line && line[state.step] ? line[state.step] : null;
+}
+
+// The line's positions, so the walkthrough can play the moves on the board
+// instead of only drawing an arrow over the position you played.
+async function ensureLineFens() {
+  const mv = state.report && state.ply > 0 ? state.report.moves[state.ply - 1] : null;
+  const line = lineOf(mv);
+  if (!line || !line.length || !state.game) { state.lineFens = null; return; }
+  if (state.lineFens && state.lineFens.ply === state.ply) return;
+  try {
+    const data = await api('/api/line?id=' + encodeURIComponent(state.game.id) + '&ply=' + state.ply);
+    state.lineFens = { ply: state.ply, fens: data.fens || [] };
+  } catch (e) {
+    state.lineFens = null;
+  }
+}
+
+function stepFen() {
+  if (state.step === null || !state.lineFens || state.lineFens.ply !== state.ply) return null;
+  return state.lineFens.fens[state.step + 1] || null;
+}
+
+// Repaints whatever the coach is currently talking about: the line position
+// while walking through it, otherwise the game position.
+async function paintWalkthrough(mv) {
+  await ensureLineFens();
+  const step = currentStep();
+  const fen = stepFen();
+  if (step && step.uci && fen) {
+    renderPieces(fen, step.uci.slice(0, 2), step.uci.slice(2, 4));
+  } else {
+    renderPieces(state.fens[state.ply]);
+  }
+  highlight();
+  drawArrows();
+  if (mv) renderNotes(mv);
+}
+
+function drawArrows() {
+  const svg = $('#overlayArrows');
+  svg.innerHTML = '';
+  if (!state.report || state.ply === 0) return;
+
+  const step = currentStep();
+  if (step && step.uci) {
+    // Once the board is showing the move, the arrow is a faded trail rather
+    // than a shaft laid over the piece that just landed.
+    addArrow(svg, step.uci, '#81b64c', stepFen() ? 0.35 : 0.95);
+    return;
+  }
+  if (!state.showBest) return;
+
+  const mv = state.report.moves[state.ply - 1];
+  if (!mv || !mv.bestUci) return;
+  addArrow(svg, mv.bestUci, mv.bestUci === mv.uci ? '#81b64c' : '#7fa7d0', 0.9);
+}
+
+function center(sq) {
+  const { col, row } = sqToDisplay(sq);
+  return { x: col + 0.5, y: row + 0.5 };
+}
+
+function renderBadge() {
+  const holder = $('#boardBadge');
+  if (!state.report || state.ply === 0) { holder.style.display = 'none'; return; }
+  const mv = state.report.moves[state.ply - 1];
+  if (!mv) { holder.style.display = 'none'; return; }
+  const sq = sqFromName(mv.uci.slice(2, 4));
+  const { col, row } = sqToDisplay(sq);
+  holder.style.display = 'flex';
+  holder.style.left = (col * 12.5 - 1.1) + '%';
+  holder.style.top = (row * 12.5 - 1.1) + '%';
+  holder.innerHTML = '<span class="cls-badge ' + mv.class + '">' + (GLYPH[mv.class] || '') + '</span>';
+}
+
+// ------------------------------------------------------------------ rendering: eval
+
+function evalPercent(cp, mate) {
+  if (mate !== null && mate !== undefined) return mate > 0 ? 100 : 0;
+  const c = Math.max(-1000, Math.min(1000, cp || 0));
+  const pct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * c)) - 1);
+  return Math.max(3, Math.min(97, pct));
+}
+
+function evalText(cp, mate) {
+  if (mate !== null && mate !== undefined) return 'M' + Math.abs(mate);
+  const v = (cp || 0) / 100;
+  if (Math.abs(v) >= 10) return (v > 0 ? '+' : '') + v.toFixed(0);
+  return (v > 0 ? '+' : '') + v.toFixed(1);
+}
+
+function renderEval() {
+  const white = $('#evalWhite');
+  const black = $('#evalBlack');
+  const label = $('#evalLabel');
+  if (!state.report || state.ply >= state.report.graph.length) {
+    white.style.height = '50%';
+    black.style.height = '50%';
+    label.textContent = '\u2013';
+    label.className = 'evalbar-label';
+    return;
+  }
+  const g = state.report.graph[state.ply];
+  const pct = evalPercent(g.cp, g.mate);
+  white.style.height = pct + '%';
+  black.style.height = (100 - pct) + '%';
+  const txt = evalText(g.cp, g.mate);
+  label.textContent = txt;
+  const whiteBetter = pct >= 50;
+  label.className = 'evalbar-label' + (whiteBetter ? '' : ' neg');
+}
+
+function renderGraph() {
+  const svg = $('#evalGraph');
+  svg.innerHTML = '';
+  const legend = $('#graphLegend');
+
+  const empty = $('#graphEmpty');
+  if (empty) empty.hidden = !!(state.report && state.report.graph.length);
+
+  if (!state.report || !state.report.graph.length) {
+    legend.textContent = '';
+    return;
+  }
+
+  const pts = state.report.graph.map((g, i) => {
+    const x = (i / Math.max(1, state.report.graph.length - 1)) * 1000;
+    const pct = evalPercent(g.cp, g.mate);
+    let y = 132 - (pct / 100) * 132;
+    y = Math.max(3, Math.min(129, y));
+    return [x, y];
+  });
+
+  const linePath = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+  const whiteArea = 'M0 0 L' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L') +
+    ' L1000 0 Z';
+  const blackArea = 'M0 132 L' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L') +
+    ' L1000 132 Z';
+
+  let html = '';
+  html += '<rect x="0" y="0" width="1000" height="132" fill="#26241f"/>';
+  html += '<path d="' + whiteArea + '" fill="#e9e9d8" opacity="0.92"/>';
+  html += '<path d="' + blackArea + '" fill="#2f2d29"/>';
+  html += '<line x1="0" y1="66" x2="1000" y2="66" stroke="#6b665c" stroke-width="1" ' +
+    'stroke-dasharray="4 6" opacity="0.6" vector-effect="non-scaling-stroke"/>';
+  html += '<path d="' + linePath + '" fill="none" stroke="#4a473f" stroke-width="1.5" ' +
+    'vector-effect="non-scaling-stroke" opacity="0.7"/>';
+
+  state.report.moves.forEach((mv, i) => {
+    if (!['mistake', 'blunder', 'miss', 'inaccuracy'].includes(mv.class)) return;
+    const p = pts[i + 1];
+    if (!p) return;
+    const color = { mistake: '#ffa459', blunder: '#fa412d', miss: '#ff7769', inaccuracy: '#f7c631' }[mv.class];
+    html += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.4" fill="' + color +
+      '" stroke="#1c1b19" stroke-width="1"/>';
+  });
+
+  const cx = pts[state.ply] ? pts[state.ply][0] : 0;
+  html += '<line x1="' + cx.toFixed(1) + '" y1="0" x2="' + cx.toFixed(1) + '" y2="132" ' +
+    'stroke="#81b64c" stroke-width="1.5" opacity="0.85" vector-effect="non-scaling-stroke"/>';
+
+  svg.innerHTML = html;
+  legend.textContent = state.report.graph.length + ' positions';
+}
+
+// ------------------------------------------------------------------ rendering: panels
+
+function renderPlayers() {
+  const g = state.game;
+  const top = $('#playerTop');
+  const bottom = $('#playerBottom');
+  if (!g) { top.innerHTML = ''; bottom.innerHTML = ''; return; }
+
+  const white = { name: g.white, elo: g.white_elo, color: 'white' };
+  const black = { name: g.black, elo: g.black_elo, color: 'black' };
+  const bottomP = state.flipped ? black : white;
+  const topP = state.flipped ? white : black;
+
+  const r = state.report;
+  const accFor = (color) => (r ? r.accuracy[color].toFixed(1) + '%' : '');
+
+  const mk = (p) => (
+    '<span class="player-dot ' + p.color + '"></span>' +
+    '<span class="pname">' + esc(p.name) + '</span>' +
+    (p.elo ? '<span class="prating">(' + p.elo + ')</span>' : '') +
+    '<span class="spacer"></span>' +
+    (r ? '<span class="game-acc">' + accFor(p.color) + '</span>' : '')
+  );
+  top.innerHTML = mk(topP);
+  bottom.innerHTML = mk(bottomP);
+}
+
+function esc(s) {
+  return String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function cellName(color) {
+  const r = state.report;
+  const h = (r && r.headers) || {};
+  return h[color] || (color === 'white' ? 'White' : 'Black');
+}
+
+function renderReport() {
+  const r = state.report;
+  const accRow = $('#accuracyRow');
+  const table = $('#classTable');
+  const sub = $('#reportSub');
+
+  const verdict = $('#reviewVerdict');
+
+  if (!r) {
+    accRow.innerHTML = '<div class="acc empty">Analyze this game to see your accuracy</div>';
+    table.innerHTML = '';
+    verdict.hidden = true;
+    sub.textContent = '';
+    $('#analyzeBtn').textContent = 'Analyze game';
+    return;
+  }
+
+  const mine = state.game && state.game.user_color === 'black' ? 'black' : 'white';
+  const mkAcc = (color) => {
+    const value = r.accuracy[color];
+    const name = cellName(color);
+    const elo = r.headers[color + 'Elo'];
+    const better = r.accuracy[color] >= r.accuracy[color === 'white' ? 'black' : 'white'];
+    return '<div class="acc' + (better ? ' better' : '') + '">' +
+      '<div class="acc-label"><span class="player-dot ' + color + '"></span>' +
+      esc(name) + (color === mine ? ' <i class="you-tag">you</i>' : '') + '</div>' +
+      '<div class="acc-value">' + value.toFixed(1) + '<span>%</span></div>' +
+      '<div class="acc-bar"><i style="width:' + Math.max(2, value) + '%"></i></div>' +
+      '<div class="acc-acpl">' + (elo ? esc(elo) + ' \u00b7 ' : '') +
+      'avg loss ' + r.acpl[color] + ' cp</div></div>';
+  };
+  accRow.innerHTML = mkAcc('white') + mkAcc('black');
+
+  // The one-line verdict chess.com opens a review with.
+  const PLURAL = { inaccuracy: 'inaccuracies', mistake: 'mistakes', blunder: 'blunders', miss: 'missed wins' };
+  const slips = ['blunder', 'miss', 'mistake', 'inaccuracy']
+    .map((cls) => [cls, r.counts[mine][cls] || 0])
+    .filter(([, n]) => n > 0)
+    .map(([cls, n]) => n + ' ' + (n > 1 ? PLURAL[cls] : LABEL[cls].toLowerCase()));
+  verdict.textContent = slips.length
+    ? 'Your game: ' + slips.join(' \u00b7 ') + '.'
+    : 'Your game: nothing worse than a good move.';
+  verdict.hidden = false;
+
+  let html = '<div class="class-row head"><span>Move type</span><span class="num">White</span>' +
+    '<span class="num">Black</span></div>';
+  REPORT_CLASSES.forEach((cls) => {
+    const w = r.counts.white[cls] || 0;
+    const b = r.counts.black[cls] || 0;
+    html += '<div class="class-row">' +
+      '<span class="cls-label"><span class="cls-badge ' + cls + '">' + GLYPH[cls] + '</span>' +
+      '<span class="text-' + cls + '">' + LABEL[cls] + '</span></span>' +
+      '<span class="num' + (w ? '' : ' zero') + '">' + w + '</span>' +
+      '<span class="num' + (b ? '' : ' zero') + '">' + b + '</span></div>';
+  });
+  table.innerHTML = html;
+
+  const opening = r.opening && r.opening.name ? r.opening.name : '';
+  // Shallow searches move the labels around (measured: depth 12-14 games agree
+  // with a depth-24 reference only 62-77% of the time), so say so.
+  sub.textContent = (opening ? opening + ' \u00b7 ' : '') + 'depth ' + r.engine.depth +
+    (r.engine.depth < 16 ? ' \u00b7 shallow, labels can shift' : '');
+  $('#analyzeBtn').textContent = 'Re-analyze';
+}
+
+function renderMoves() {
+  const list = $('#moveList');
+  const moves = state.moves;
+  if (!moves.length) {
+    list.innerHTML = '<div class="empty-state">No moves</div>';
+    return;
+  }
+  const r = state.report;
+  let html = '';
+  for (let i = 0; i < moves.length; i += 2) {
+    html += '<div class="move-row"><div class="move-no">' + (i / 2 + 1) + '.</div>';
+    html += moveCell(moves[i], i, r);
+    html += moves[i + 1] ? moveCell(moves[i + 1], i + 1, r) : '<div class="move-cell blank"></div>';
+    html += '</div>';
+  }
+  list.innerHTML = html;
+}
+
+function moveCell(mv, index, report) {
+  const cls = report && report.moves[index] ? report.moves[index].class : null;
+  const active = state.ply === index + 1 ? ' active' : '';
+  return '<div class="move-cell' + active + '" data-ply="' + (index + 1) + '">' +
+    (cls ? '<span class="cls-badge ' + cls + '">' + (GLYPH[cls] || '') + '</span>' : '') +
+    '<span class="san">' + esc(mv.san) + '</span></div>';
+}
+
+function noteBullets(items) {
+  return '<ul class="note-list">' + items.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>';
+}
+
+function sacrificeWord(points) {
+  if (points >= 8) return 'your queen';
+  if (points >= 4.5) return 'a rook';
+  if (points >= 2.5) return 'a piece';
+  if (points >= 1.5) return 'the exchange';
+  return 'a pawn';
+}
+
+// Why the move earned its label, in the coach's own words.
+function classReason(mv) {
+  const pawns = mv.cpLoss ? (mv.cpLoss / 100).toFixed(1) + ' pawns' : 'a little evaluation';
+  switch (mv.class) {
+    case 'brilliant':
+      return 'A real sacrifice: you hand over ' + sacrificeWord(mv.sacrifice || 0) +
+        ' and the engine still rates this the best move on the board — so the follow-up has to win it back.';
+    case 'great':
+      return 'This is the move that mattered: everything else gives the advantage away.';
+    case 'best':
+      return 'The engine\u2019s top move — nothing else is stronger here.';
+    case 'excellent':
+      return 'Practically the best move; the evaluation barely moves.';
+    case 'good':
+      return 'A solid move. The engine had something slightly sharper.';
+    case 'book':
+      return 'Opening theory — a known line rather than a new idea of yours.';
+    case 'inaccuracy':
+      return 'A small slip: it gives back part of the advantage, about ' + pawns + '.';
+    case 'mistake':
+      return 'This is where the position starts to go wrong — it costs about ' + pawns + '.';
+    case 'miss':
+      return 'You had a winning move and played this instead, so the win slipped away.';
+    case 'blunder':
+      return 'This is the kind that loses material or the game, so the engine marks it a blunder.';
+    default:
+      return '';
+  }
+}
+
+// What the opponent does about it, when the move gave something away.
+function problemSentence(mv) {
+  if (!mv.punishSan) return '';
+  if (['inaccuracy', 'mistake', 'miss', 'blunder'].indexOf(mv.class) < 0) return '';
+  const loss = mv.materialLoss || 0;
+  if (loss >= 1.5) {
+    const points = (Math.round(loss * 10) / 10).toString().replace(/\.0$/, '');
+    return 'The reply it allows is ' + mv.punishSan + ' — it wins about ' + points + ' points of material.';
+  }
+  if (mv.class === 'miss') return '';
+  return 'The reply it allows is ' + mv.punishSan + '.';
+}
+
+// The engine's continuation, said as a sentence rather than a bare move list.
+function followupSentence(line, startsWithPlayed) {
+  if (!line || !line.length) return '';
+  // "a quiet pawn move" / "repositions the rook" add nothing here.
+  const noise = /^(a quiet|repositions)/i;
+  const parts = line.slice(0, 4).map((s) =>
+    (s.why && !noise.test(s.why) ? s.san + ' (' + s.why + ')' : s.san));
+  const lead = startsWithPlayed ? 'The engine sees it going ' : 'The engine wanted ';
+  return lead + parts.join(', then ') + (line.length > 4 ? ', and so on.' : '.');
+}
+
+// One move of the engine line at a time, with a Continue button (chess.com's
+// "explain the best move" walkthrough).
+function stepHtml(line, index) {
+  const item = line[index] || line[0];
+  const last = index >= line.length - 1;
+  return '<div class="step-head">Engine line ' +
+    '<span class="step-count">' + (index + 1) + ' / ' + line.length + '</span></div>' +
+    '<div class="step-row"><span class="step-num">' + (index + 1) + '.</span>' +
+    '<span class="step-san">' + esc(item.san) + '</span>' +
+    '<span class="step-why">' + esc(item.why || '') + '</span></div>' +
+    '<div class="step-actions"><button class="btn ' + (last ? 'ghost' : 'primary') +
+    ' small" data-step="' + (last ? 'restart' : 'next') + '">' +
+    (last ? 'Restart' : 'Continue') + '</button></div>';
+}
+
+// The Explain panel: what the played move actually does, or (with "Show best
+// move" on) the engine's line with a reason for each move in it.
+function renderNotes(mv) {
+  const box = $('#coachDetail');
+  const coach = (mv && mv.coach) || {};
+  const notes = coach.notes;
+  if (!notes) { box.textContent = coach.detail || ''; return; }
+
+  if (state.step !== null && notes.line && notes.line.length) {
+    box.innerHTML = stepHtml(notes.line, state.step);
+    return;
+  }
+
+  if (state.showBest && notes.line && notes.line.length) {
+    const first = notes.line[0];
+    const rest = notes.line.slice(1);
+    let html = '<div class="note-head">Engine\u2019s pick: <b>' + esc(first.san) + '</b>' +
+      (first.why ? ' \u2014 ' + esc(first.why) : '') + '</div>';
+    if (rest.length) {
+      html += '<div class="note-head subtle">Why it works</div><div class="note-line">' +
+        rest.map((m, i) => '<div class="note-row"><span class="note-num">' + (i + 2) + '.</span>' +
+          '<span class="note-san">' + esc(m.san) + '</span>' +
+          '<span class="note-why">' + esc(m.why) + '</span></div>').join('') + '</div>';
+    }
+    box.innerHTML = html;
+    return;
+  }
+
+  // Explain on its own: why this move got the label it did, what it did on the
+  // board, and how the engine saw it continuing (or what it wanted instead).
+  const played = notes.played || [];
+  const line = notes.line || [];
+  const label = LABEL[mv.class] || coach.title || 'this move';
+  let html = '<div class="note-head">Why it\u2019s ' + esc(label) + '</div>';
+  const reason = classReason(mv);
+  if (reason) html += '<div class="note-reason">' + esc(reason) + '</div>';
+  if (played.length) {
+    html += '<div class="note-head subtle">What the move did</div>' + noteBullets(played);
+  }
+  const problem = problemSentence(mv);
+  if (problem) {
+    html += '<div class="note-head subtle">What went wrong</div><div class="note-reason">' +
+      esc(problem) + '</div>';
+  }
+  const sameMove = line.length && line[0].uci && line[0].uci === mv.uci;
+  const followup = followupSentence(line, sameMove);
+  if (followup) {
+    html += '<div class="note-head subtle">' +
+      (sameMove ? 'What the engine expects' : 'What it should have been') +
+      '</div><div class="note-reason">' + esc(followup) + '</div>';
+  }
+  box.innerHTML = html;
+}
+
+function renderCoach() {
+  const text = $('#coachText');
+  const title = $('#coachTitle');
+  const detail = $('#coachDetail');
+  const r = state.report;
+
+  if (!r || state.ply === 0) {
+    title.textContent = r ? 'game review' : 'waiting for a review';
+    if (!r) {
+      text.innerHTML = 'Pick a game on the left and press <b>Analyze game</b>. I go through ' +
+        'every move, tell you what was best, and why.';
+    } else {
+      const side = state.game && state.game.user_color === 'black' ? 'Black' : 'White';
+      text.innerHTML = 'You played <b>' + side + '</b> against <b>' +
+        esc(state.game ? (state.game.user_color === 'black' ? state.game.white : state.game.black) : '') +
+        '</b>. Step through the moves \u2014 or jump straight to the blunders in the move list.';
+    }
+    detail.hidden = true;
+    $('#coachCard').style.borderTopColor = '';
+    return;
+  }
+
+  const mv = r.moves[state.ply - 1];
+  if (!mv) return;
+  // The card picks up the colour of the move being reviewed.
+  $('#coachCard').style.borderTopColor = CLASS_COLOR[mv.class] || '';
+  title.innerHTML = '<span class="text-' + mv.class + '">' + (LABEL[mv.class] || '') + '</span>' +
+    ' &middot; ' + esc(mv.num) + (mv.color === 'white' ? '.' : '...') + ' ' + esc(mv.san);
+  text.textContent = mv.coach.text;
+  renderNotes(mv);
+  detail.hidden = !state.showDetail;
+}
+
+// ------------------------------------------------------------------ navigation
+
+function goTo(ply, animate) {
+  if (!state.fens.length) return;
+  const max = state.fens.length - 1;
+  const next = Math.max(0, Math.min(max, ply));
+  const prev = state.ply;
+
+  let from = null;
+  let to = null;
+  if (animate && next === prev + 1 && next > 0) {
+    const mv = state.moves[next - 1];
+    if (mv) {
+      from = sqFromName(mv.uci.slice(0, 2));
+      to = sqFromName(mv.uci.slice(2, 4));
+    }
+  }
+
+  state.ply = next;
+  state.step = null;
+  renderPieces(state.fens[next], from, to);
+  highlight();
+  drawArrows();
+  renderBadge();
+  renderEval();
+  renderGraph();
+  renderCoach();
+
+  $('#plyIndicator').textContent = next + ' / ' + max;
+  $('#firstBtn').disabled = next === 0;
+  $('#prevBtn').disabled = next === 0;
+  $('#nextBtn').disabled = next === max;
+  $('#lastBtn').disabled = next === max;
+
+  document.querySelectorAll('.move-cell').forEach((cell) => {
+    cell.classList.toggle('active', Number(cell.dataset.ply) === next);
+  });
+  const active = document.querySelector('.move-cell.active');
+  if (active) active.scrollIntoView({ block: 'center' });
+}
+
+function redraw() {
+  renderSquares();
+  $('#pieces').innerHTML = '';
+  state.pieceEls.clear();
+  if (state.fens.length) renderPieces(state.fens[0]);
+}
+
+// ------------------------------------------------------------------ games
+
+function renderGames() {
+  const list = $('#gameList');
+  const q = state.query.toLowerCase();
+  const games = state.games.filter((g) => {
+    if (state.site !== 'all' && g.site !== state.site) return false;
+    if (!q) return true;
+    return (g.white || '').toLowerCase().includes(q) ||
+      (g.black || '').toLowerCase().includes(q) ||
+      (g.opening || '').toLowerCase().includes(q);
+  });
+
+  $('#gameCount').textContent = String(games.length);
+
+  if (!games.length) {
+    list.innerHTML = '<div class="empty-state">No games yet \u2014 add your username and sync.</div>';
+    return;
+  }
+
+  list.innerHTML = games.map((g) => {
+    const userWhite = g.user_color !== 'black';
+    const res = (g.result || '').trim();
+    let cls = '';
+    let text = '\u2013';
+    if (res === '1/2-1/2') { cls = 'draw'; text = '\u00bd'; }
+    else if (res === '1-0' || res === '0-1') {
+      const whiteWon = res === '1-0';
+      const won = whiteWon === userWhite;
+      cls = won ? 'win' : 'loss';
+      text = won ? 'W' : 'L';
+    }
+    const opp = userWhite ? g.black : g.white;
+    const oppElo = userWhite ? g.black_elo : g.white_elo;
+    const when = g.played_at ? new Date(g.played_at * 1000).toLocaleDateString(undefined, {
+      month: 'short', day: 'numeric',
+    }) : '';
+    const acc = g.analyzed
+      ? '<span class="game-acc">' + ((userWhite ? g.acc_white : g.acc_black) || 0).toFixed(0) + '%</span>'
+      : '<span class="game-acc none">\u2013</span>';
+
+    return '<div class="game-card' + (state.game && state.game.id === g.id ? ' active' : '') +
+      '" data-id="' + esc(g.id) + '">' +
+      '<span class="result-badge ' + cls + '">' + text + '</span>' +
+      '<div><div class="game-opp">' + esc(opp || '?') + (oppElo ? ' (' + oppElo + ')' : '') + '</div>' +
+      '<div class="game-meta"><span class="site-dot ' + g.site + '"></span>' +
+      esc(g.time_class || '') + ' \u00b7 ' + esc(when) + '</div></div>' + acc + '</div>';
+  }).join('');
+}
+
+async function selectGame(id) {
+  try {
+    const g = await api('/api/game?id=' + encodeURIComponent(id));
+    state.game = g;
+    state.moves = g.moves || [];
+    state.fens = g.startFen ? [g.startFen].concat(state.moves.map((m) => m.fen)) : [];
+    state.report = g.analysis || null;
+    state.flipped = g.user_color === 'black';
+    state.ply = 0;
+    state.showBest = false;
+    state.showDetail = false;
+    state.step = null;
+    $('#showBestBtn').textContent = 'Show best move';
+    state.lineFens = null;
+    redraw();
+    renderPlayers();
+    renderReport();
+    renderMoves();
+    renderGraph();
+    goTo(0);
+    renderGames();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+// ------------------------------------------------------------------ analysis
+
+async function analyze() {
+  if (!state.game || state.busy) return;
+  state.busy = true;
+  const depth = Number($('#depthSelect').value) || 18;
+  const btn = $('#analyzeBtn');
+  btn.disabled = true;
+  btn.textContent = 'Analyzing\u2026';
+  $('#depthSelect').disabled = true;
+  $('#coachTitle').textContent = 'analysing\u2026';
+  $('#progressWrap').hidden = false;
+  $('#progressFill').style.width = '0%';
+  $('#progressLabel').textContent = 'Starting engine\u2026';
+
+  try {
+    const { job } = await api('/api/analyze', { id: state.game.id, depth });
+    const report = await pollJob(job);
+    state.report = report;
+    state.game.analysis = report;
+    renderReport();
+    renderPlayers();
+    renderMoves();
+    goTo(state.ply);
+    toast('Analysis ready \u2014 ' + report.accuracy.white.toFixed(1) + '% white, ' +
+      report.accuracy.black.toFixed(1) + '% black', 'ok');
+    await refreshGames();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    state.busy = false;
+    btn.disabled = false;
+    btn.textContent = state.report ? 'Re-analyze' : 'Analyze game';
+    $('#depthSelect').disabled = false;
+    $('#progressWrap').hidden = true;
+  }
+}
+
+async function pollJob(id) {
+  for (;;) {
+    const j = await api('/api/job?id=' + encodeURIComponent(id));
+    if (j.status === 'running') {
+      const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
+      $('#progressFill').style.width = pct + '%';
+      $('#analyzeBtn').textContent = j.total ? 'Analyzing ' + pct + '%' : 'Analyzing\u2026';
+      $('#progressLabel').textContent = j.total
+        ? 'Analyzing position ' + j.done + ' of ' + j.total + ' \u2026'
+        : 'Starting engine\u2026';
+      await sleep(280);
+      continue;
+    }
+    if (j.status === 'error') throw new Error(j.error || 'Analysis failed.');
+    return j.report;
+  }
+}
+
+async function refreshGames() {
+  try {
+    const boot = await api('/api/bootstrap');
+    state.games = boot.games;
+    renderGames();
+  } catch (e) { /* ignore */ }
+}
+
+async function syncAll() {
+  const sites = ['chesscom', 'lichess'].filter((s) => (state.settings[s] || '').trim());
+  if (!sites.length) {
+    openSettings();
+    toast('Add a chess.com or lichess username first.');
+    return;
+  }
+  const btn = $('#syncBtn');
+  btn.disabled = true;
+  try {
+    let total = 0;
+    for (const site of sites) {
+      btn.textContent = 'Syncing ' + site + '\u2026';
+      const res = await api('/api/sync', { site, max: 40 });
+      total += res.added;
+    }
+    await refreshGames();
+    toast('Synced ' + total + ' new game' + (total === 1 ? '' : 's'), 'ok');
+    if (state.games.length && !state.game) selectGame(state.games[0].id);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '&#8635; Sync games';
+  }
+}
+
+// ------------------------------------------------------------------ settings
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+}
+
+// Board colours, piece set and page backdrop, applied as root attributes so the
+// CSS blocks (and the piece URLs) pick them up.
+function applyLook() {
+  const s = state.settings || {};
+  const root = document.documentElement;
+  root.dataset.board = s.boardTheme || 'green';
+  root.dataset.bg = s.bg && s.bg !== 'default' ? s.bg : '';
+}
+
+function repaintPieces() {
+  const layer = $('#pieces');
+  layer.innerHTML = '';
+  state.pieceEls.clear();
+  renderPieces(stepFen() || state.fens[state.ply]);
+}
+
+function openSettings() {
+  $('#setChesscom').value = state.settings.chesscom || '';
+  $('#setLichess').value = state.settings.lichess || '';
+  $('#setDepth').value = String(state.settings.depth || 18);
+  $('#setTheme').value = state.settings.theme === 'dark' ? 'dark' : 'light';
+  $('#setBoard').value = state.settings.boardTheme || 'green';
+  $('#setPieces').value = state.settings.pieceSet || 'classic';
+  $('#setBg').value = state.settings.bg || 'default';
+  $('#setEngine').value = state.settings.enginePath || '';
+  $('#settingsEngineInfo').textContent = engineInfoText(state.engineInfo);
+  $('#settingsModal').hidden = false;
+}
+
+function engineInfoText(info) {
+  if (!info) return '';
+  return info.found ? 'Stockfish found: ' + info.path : 'Stockfish not found \u2014 set a path below.';
+}
+
+function setEngineChip(info) {
+  state.engineInfo = info;
+  const chip = $('#engineChip');
+  if (!info || !info.found) {
+    chip.textContent = 'no engine';
+    chip.className = 'chip bad';
+    return;
+  }
+  const name = (info.path || '').split(/[\\/]/).pop() || 'engine';
+  chip.textContent = name.replace(/\.exe$/i, '');
+  chip.className = 'chip ok';
+  chip.title = info.path;
+}
+
+async function saveSettings() {
+  try {
+    const res = await api('/api/settings', {
+      chesscom: $('#setChesscom').value,
+      lichess: $('#setLichess').value,
+      depth: Number($('#setDepth').value),
+      theme: $('#setTheme').value,
+      boardTheme: $('#setBoard').value,
+      pieceSet: $('#setPieces').value,
+      bg: $('#setBg').value,
+      enginePath: $('#setEngine').value,
+    });
+    state.settings = res.settings;
+    applyTheme(res.settings.theme);
+    applyLook();
+    repaintPieces();
+    setEngineChip(res.engine);
+    $('#settingsModal').hidden = true;
+    toast('Saved', 'ok');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+
+function wire() {
+  $('#siteTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn) return;
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    btn.classList.add('active');
+    state.site = btn.dataset.site;
+    renderGames();
+  });
+
+  $('#search').addEventListener('input', (e) => {
+    state.query = e.target.value;
+    renderGames();
+  });
+
+  $('#gameList').addEventListener('click', (e) => {
+    const card = e.target.closest('.game-card');
+    if (card) selectGame(card.dataset.id);
+  });
+
+  $('#moveList').addEventListener('click', (e) => {
+    const cell = e.target.closest('.move-cell');
+    if (!cell || !cell.dataset.ply) return;
+    const ply = Number(cell.dataset.ply);
+    // Clicking the next move in the list glides the piece like the arrow keys do.
+    goTo(ply, ply === state.ply + 1);
+  });
+
+  $('#evalGraph').addEventListener('click', (e) => {
+    if (!state.report) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / rect.width;
+    const max = state.report.graph.length - 1;
+    goTo(Math.round(ratio * max));
+  });
+
+  $('#firstBtn').addEventListener('click', () => goTo(0));
+  $('#prevBtn').addEventListener('click', () => goTo(state.ply - 1));
+  $('#nextBtn').addEventListener('click', () => goTo(state.ply + 1, true));
+  $('#lastBtn').addEventListener('click', () => goTo(state.fens.length - 1));
+  $('#flipBtn').addEventListener('click', () => {
+    state.flipped = !state.flipped;
+    redraw();
+    renderPlayers();
+    goTo(state.ply);
+  });
+
+  $('#analyzeBtn').addEventListener('click', analyze);
+  $('#syncBtn').addEventListener('click', syncAll);
+
+  $('#showBestBtn').addEventListener('click', async () => {
+    if (!state.report) { toast('Analyze the game first.'); return; }
+    state.showBest = !state.showBest;
+    const mv = state.ply > 0 ? state.report.moves[state.ply - 1] : null;
+    const line = lineOf(mv);
+    // Either order reaches the walkthrough: if the explanation is already open,
+    // turning on the best move starts it, exactly like pressing Explain after.
+    state.step = (state.showBest && state.showDetail && line && line.length) ? 0 : null;
+    $('#showBestBtn').textContent = state.showBest ? 'Hide best move' : 'Show best move';
+    if (mv) await paintWalkthrough(mv);
+    else { highlight(); drawArrows(); }
+  });
+
+  $('#explainBtn').addEventListener('click', async () => {
+    if (!state.report) { toast('Analyze the game first.'); return; }
+    state.showDetail = !state.showDetail;
+    const mv = state.ply > 0 ? state.report.moves[state.ply - 1] : null;
+    const line = lineOf(mv);
+    // With "Show best move" on, Explain starts the move-by-move walkthrough.
+    state.step = (state.showDetail && state.showBest && line && line.length) ? 0 : null;
+    $('#coachDetail').hidden = !state.showDetail;
+    $('#explainBtn').textContent = state.showDetail ? 'Hide explanation' : 'Explain';
+    if (state.showDetail && mv) await paintWalkthrough(mv);
+    else { highlight(); drawArrows(); }
+  });
+
+  $('#coachDetail').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-step]');
+    if (!btn || !state.report || state.ply === 0) return;
+    const mv = state.report.moves[state.ply - 1];
+    const line = lineOf(mv);
+    if (!line || !line.length) return;
+    if (btn.dataset.step === 'restart') state.step = 0;
+    else state.step = Math.min((state.step === null ? 0 : state.step) + 1, line.length - 1);
+    await paintWalkthrough(mv);
+  });
+
+  $('#settingsBtn').addEventListener('click', openSettings);
+  $('#closeSettings').addEventListener('click', () => { $('#settingsModal').hidden = true; });
+  $('#cancelSettings').addEventListener('click', () => { $('#settingsModal').hidden = true; });
+  $('#saveSettings').addEventListener('click', saveSettings);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'ArrowLeft') { goTo(state.ply - 1); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { goTo(state.ply + 1, true); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { goTo(0); e.preventDefault(); }
+    else if (e.key === 'ArrowDown') { goTo(state.fens.length - 1); e.preventDefault(); }
+  });
+}
+
+function startPing() {
+  const ping = () => fetch('/api/ping', { method: 'POST' }).catch(() => {});
+  ping();
+  setInterval(ping, 4000);
+}
+
+async function init() {
+  wire();
+  renderSquares();
+  let boot = null;
+  try {
+    boot = await api('/api/bootstrap');
+    state.settings = boot.settings;
+    applyTheme(boot.settings.theme);
+    applyLook();
+    state.games = boot.games;
+    setEngineChip(boot.engine);
+    $('#depthSelect').value = String(boot.settings.depth || 18);
+    renderGames();
+    if (state.games.length) await selectGame(state.games[0].id);
+    else if (!boot.settings.chesscom && !boot.settings.lichess) {
+      openSettings();
+      toast('Welcome \u2014 add a chess.com or lichess username to pull in your games.');
+    }
+  } catch (err) {
+    toast('Could not reach the local server: ' + err.message);
+  }
+  startPing();
+  checkUpdate(boot ? boot.version : '');
+}
+
+async function checkUpdate(appVersion) {
+  const chip = $('#updateChip');
+  if (!chip) return;
+  try {
+    const info = await api('/api/update');
+    if (!info || !info.available) return;
+    chip.hidden = false;
+    chip.className = 'chip update-chip ok';
+    chip.textContent = 'v' + info.latest + ' ready';
+    chip.title = (appVersion ? 'You have v' + appVersion + '. ' : '') +
+      'The new version downloads in the background and installs when you close ChessReview.';
+    chip.onclick = async () => {
+      await api('/api/update/download', {});
+      toast('Downloading v' + info.latest + ' \u2014 it installs when you close ChessReview', 'ok');
+    };
+  } catch (err) {
+    // being offline is not worth telling anyone about
+  }
+}
+
+init();

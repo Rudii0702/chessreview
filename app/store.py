@@ -1,0 +1,271 @@
+"""SQLite persistence for ChessReview."""
+import json
+import os
+import sqlite3
+import threading
+
+_LOCK = threading.Lock()
+_READY = False
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS games (
+    id          TEXT PRIMARY KEY,
+    site        TEXT NOT NULL,
+    site_game_id TEXT,
+    url         TEXT,
+    white       TEXT,
+    black       TEXT,
+    white_elo   INTEGER,
+    black_elo   INTEGER,
+    result      TEXT,
+    time_class  TEXT,
+    time_control TEXT,
+    played_at   INTEGER,
+    pgn         TEXT,
+    eco         TEXT,
+    opening     TEXT,
+    user_color  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_games_site ON games(site, played_at DESC);
+
+CREATE TABLE IF NOT EXISTS analyses (
+    game_id    TEXT PRIMARY KEY,
+    depth      INTEGER,
+    created_at INTEGER,
+    payload    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS players (
+    site      TEXT PRIMARY KEY,
+    username  TEXT,
+    last_sync INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    k TEXT PRIMARY KEY,
+    v TEXT
+);
+"""
+
+
+def data_dir():
+    base = os.environ.get("CHESSREVIEW_HOME")
+    if not base:
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ChessReview")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+def db_path():
+    return os.path.join(data_dir(), "chessreview.db")
+
+
+def connect():
+    conn = sqlite3.connect(db_path(), check_same_thread=False, timeout=20)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init():
+    global _READY
+    with _LOCK:
+        if _READY:
+            return
+        conn = connect()
+        try:
+            conn.executescript(SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
+        _READY = True
+
+
+# ---------------------------------------------------------------- games
+
+GAME_FIELDS = [
+    "id", "site", "site_game_id", "url", "white", "black", "white_elo", "black_elo",
+    "result", "time_class", "time_control", "played_at", "pgn", "eco", "opening", "user_color",
+]
+
+
+def upsert_games(games):
+    if not games:
+        return 0
+    init()
+    conn = connect()
+    added = 0
+    try:
+        for g in games:
+            row = [g.get(f) for f in GAME_FIELDS]
+            exists = conn.execute("SELECT 1 FROM games WHERE id=?", (g["id"],)).fetchone()
+            if exists:
+                # keep the analysis, refresh metadata + pgn
+                conn.execute(
+                    "UPDATE games SET site=?, site_game_id=?, url=?, white=?, black=?, white_elo=?,"
+                    " black_elo=?, result=?, time_class=?, time_control=?, played_at=?, pgn=?,"
+                    " eco=?, opening=?, user_color=? WHERE id=?",
+                    row[1:] + [g["id"]],
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO games (%s) VALUES (%s)"
+                    % (",".join(GAME_FIELDS), ",".join("?" * len(GAME_FIELDS))),
+                    row,
+                )
+                added += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return added
+
+
+def list_games(site=None, limit=100, query=None):
+    init()
+    conn = connect()
+    try:
+        sql = (
+            "SELECT g.id, g.site, g.url, g.white, g.black, g.white_elo, g.black_elo, g.result,"
+            " g.time_class, g.time_control, g.played_at, g.eco, g.opening, g.user_color,"
+            " (a.game_id IS NOT NULL) AS analyzed,"
+            " COALESCE(json_extract(a.payload, '$.version'), 0) AS ver,"
+            " json_extract(COALESCE(a.payload,'{}'), '$.accuracy.white') AS acc_white,"
+            " json_extract(COALESCE(a.payload,'{}'), '$.accuracy.black') AS acc_black"
+            " FROM games g LEFT JOIN analyses a ON a.game_id = g.id"
+        )
+        where, args = [], []
+        if site:
+            where.append("g.site = ?")
+            args.append(site)
+        if query:
+            where.append("(lower(g.white) LIKE ? OR lower(g.black) LIKE ? OR lower(g.opening) LIKE ?)")
+            q = "%" + query.lower() + "%"
+            args += [q, q, q]
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY g.played_at DESC LIMIT ?"
+        args.append(int(limit))
+        rows = [dict(r) for r in conn.execute(sql, args)]
+
+        from analyze import ANALYZER_VERSION
+
+        for r in rows:
+            # A review from an older classifier is treated as missing, so the
+            # sidebar badge matches what the report card will actually show.
+            if (r.pop("ver", 0) or 0) < ANALYZER_VERSION:
+                r["analyzed"] = 0
+                r["acc_white"] = None
+                r["acc_black"] = None
+            else:
+                r["analyzed"] = 1 if r["analyzed"] else 0
+        return rows
+    finally:
+        conn.close()
+
+
+def get_game(game_id):
+    init()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
+        if not row:
+            return None
+        game = dict(row)
+        a = conn.execute("SELECT depth, created_at, payload FROM analyses WHERE game_id=?", (game_id,)).fetchone()
+        if a:
+            try:
+                payload = json.loads(a["payload"])
+                from analyze import ANALYZER_VERSION
+
+                # Ignore reviews produced by an older classifier: showing them
+                # would silently keep stale labels on screen.
+                if payload.get("version", 0) >= ANALYZER_VERSION:
+                    game["analysis"] = payload
+                    game["analysis_depth"] = a["depth"]
+                    game["analyzed_at"] = a["created_at"]
+            except ValueError:
+                pass
+        return game
+    finally:
+        conn.close()
+
+
+def save_analysis(game_id, payload, depth):
+    init()
+    import time
+
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO analyses (game_id, depth, created_at, payload) VALUES (?,?,?,?)"
+            " ON CONFLICT(game_id) DO UPDATE SET depth=excluded.depth,"
+            " created_at=excluded.created_at, payload=excluded.payload",
+            (game_id, int(depth), int(time.time()), json.dumps(payload, separators=(",", ":"))),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_analysis(game_id):
+    init()
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM analyses WHERE game_id=?", (game_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- players / settings
+
+def save_player(site, username):
+    import time
+
+    init()
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO players (site, username, last_sync) VALUES (?,?,?)"
+            " ON CONFLICT(site) DO UPDATE SET username=excluded.username, last_sync=excluded.last_sync",
+            (site, username, int(time.time())),
+        )
+        conn.execute(
+            "INSERT INTO settings (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            ("player." + site, username),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_players():
+    init()
+    conn = connect()
+    try:
+        return {r["site"]: {"username": r["username"], "last_sync": r["last_sync"]}
+                for r in conn.execute("SELECT * FROM players")}
+    finally:
+        conn.close()
+
+
+def get_setting(key, default=None):
+    init()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT v FROM settings WHERE k=?", (key,)).fetchone()
+        return row["v"] if row else default
+    finally:
+        conn.close()
+
+
+def set_setting(key, value):
+    init()
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO settings (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (key, str(value)),
+        )
+        conn.commit()
+    finally:
+        conn.close()

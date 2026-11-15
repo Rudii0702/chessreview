@@ -1,0 +1,406 @@
+"""Local HTTP API + static asset server for ChessReview."""
+import io
+import json
+import os
+import posixpath
+import threading
+import time
+import traceback
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import chess
+import chess.pgn
+
+import analyze
+import store
+import sync
+import update
+import version
+
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+    ".tsv": "text/tab-separated-values; charset=utf-8",
+    ".ico": "image/x-icon",
+}
+
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+ACTIVE = {"job": None}
+LAST_PING = {"t": None}
+CANCEL = {"flag": False}
+
+
+def set_asset_dir(path):
+    global ASSET_DIR
+    ASSET_DIR = path
+
+
+# ---------------------------------------------------------------- helpers
+
+BOARD_THEMES = {"green", "blue", "walnut", "purple", "ice"}
+PIECE_SETS = {"classic", "cburnett", "merida"}
+BACKDROPS = {"default", "felt", "slate", "wood", "mist"}
+
+DEFAULT_DEPTH = 18
+_MIGRATED = {"done": False}
+
+
+def _migrate():
+    """One-time bump of the old 14 default to the new deeper default.
+
+    Anyone who deliberately picked 14 later will store 14 again and keep it.
+    """
+    if _MIGRATED["done"]:
+        return
+    _MIGRATED["done"] = True
+    if not store.get_setting("depth.v2"):
+        if (store.get_setting("depth") or "14") == "14":
+            store.set_setting("depth", str(DEFAULT_DEPTH))
+        store.set_setting("depth.v2", "1")
+
+
+def _settings():
+    _migrate()
+    return {
+        "chesscom": store.get_setting("player.chesscom", "") or "",
+        "lichess": store.get_setting("player.lichess", "") or "",
+        "depth": int(store.get_setting("depth", str(DEFAULT_DEPTH)) or DEFAULT_DEPTH),
+        "theme": "dark" if store.get_setting("theme", "light") == "dark" else "light",
+        "boardTheme": store.get_setting("boardTheme", "green") if store.get_setting(
+            "boardTheme", "green") in BOARD_THEMES else "green",
+        "pieceSet": store.get_setting("pieceSet", "classic") if store.get_setting(
+            "pieceSet", "classic") in PIECE_SETS else "classic",
+        "bg": store.get_setting("bg", "default") if store.get_setting(
+            "bg", "default") in BACKDROPS else "default",
+        "enginePath": store.get_setting("enginePath", "") or "",
+    }
+
+
+def _game_moves(pgn_text):
+    """SAN/UCI/FEN for every ply, so the board works before analysis."""
+    game = chess.pgn.read_game(io.StringIO(pgn_text or ""))
+    if game is None:
+        return {"startFen": "", "moves": []}
+    board = game.board()
+    start = board.fen()
+    moves = []
+    for move in game.mainline_moves():
+        try:
+            san = board.san(move)
+        except ValueError:
+            break
+        board.push(move)
+        moves.append({"san": san, "uci": move.uci(), "fen": board.fen()})
+    return {"startFen": start, "moves": moves}
+
+
+def _engine_info():
+    path = analyze.find_engine(_settings().get("enginePath") or None)
+    return {"path": path or "", "found": bool(path)}
+
+
+def _sync(site, max_games):
+    username = _settings().get(site) or ""
+    if not username:
+        raise sync.SyncError("Add your %s username first." %
+                             ("chess.com" if site == "chesscom" else "lichess"))
+    games = sync.fetch(site, username, max_games=max_games)
+    added = store.upsert_games(games)
+    store.save_player(site, username)
+    return {"added": added, "fetched": len(games)}
+
+
+def _run_job(job_id, game_id, depth, engine_path):
+    job = JOBS[job_id]
+    try:
+        game = store.get_game(game_id)
+        if not game:
+            raise RuntimeError("Game not found.")
+        report = analyze.review_game(
+            game["pgn"], depth=depth, engine_path=engine_path or None,
+            progress=lambda done, total: job.update(done=done, total=total),
+            cancel=lambda: CANCEL["flag"],
+        )
+        store.save_analysis(game_id, report, depth)
+        job.update(status="done", report=report, done=job.get("total", 0))
+    except Exception as exc:  # noqa: BLE001
+        traceback.print_exc()
+        job.update(status="error", error=str(exc) or exc.__class__.__name__)
+    finally:
+        with JOBS_LOCK:
+            if ACTIVE["job"] == job_id:
+                ACTIVE["job"] = None
+        CANCEL["flag"] = False
+
+
+def _analyse(body):
+    game_id = body.get("id")
+    if not game_id:
+        raise ValueError("missing id")
+    with JOBS_LOCK:
+        if ACTIVE["job"]:
+            other = JOBS.get(ACTIVE["job"], {})
+            if other.get("status") == "running":
+                raise RuntimeError("An analysis is already running. Wait for it to finish.")
+        job_id = uuid.uuid4().hex
+        depth = int(body.get("depth") or _settings()["depth"])
+        depth = max(6, min(analyze.MAX_DEPTH, depth))
+        JOBS[job_id] = {"status": "running", "done": 0, "total": 0, "gameId": game_id,
+                        "depth": depth, "error": None}
+        ACTIVE["job"] = job_id
+    CANCEL["flag"] = False
+    settings = _settings()
+    thread = threading.Thread(
+        target=_run_job,
+        args=(job_id, game_id, depth, settings.get("enginePath")),
+        daemon=True,
+    )
+    thread.start()
+    return {"job": job_id}
+
+
+# ---------------------------------------------------------------- handler
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ChessReview"
+
+    def log_message(self, fmt, *args):  # quieter log
+        pass
+
+    # -- plumbing --------------------------------------------------
+    def _send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, code, payload):
+        self._send(code, payload)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+
+    def _static(self, path):
+        if path in ("/", ""):
+            path = "/index.html"
+        rel = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
+        if rel.startswith(".."):
+            self._send(403, "forbidden", "text/plain")
+            return
+        full = os.path.join(ASSET_DIR, rel.replace("/", os.sep))
+        if not os.path.isfile(full):
+            self._send(404, "not found", "text/plain")
+            return
+        ext = os.path.splitext(full)[1].lower()
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self._send(200, data, MIME.get(ext, "application/octet-stream"),
+                   cache="no-cache" if ext in (".html", ".js", ".css") else "max-age=86400")
+
+    # -- routes ----------------------------------------------------
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        try:
+            if path == "/api/bootstrap":
+                store.init()
+                return self._json(200, {
+                    "settings": _settings(),
+                    "players": store.get_players(),
+                    "games": store.list_games(limit=200),
+                    "engine": _engine_info(),
+                    "classOrder": analyze.CLASS_ORDER,
+                    "classLabel": analyze.CLASS_LABEL,
+                    "version": version.__version__,
+                })
+            if path == "/api/update":
+                return self._json(200, update.check(force="force=1" in self.path))
+            if path == "/api/update/download":
+                update.start_download()
+                return self._json(200, update.STATE)
+            if path == "/api/game":
+                game = store.get_game(query.get("id", [""])[0])
+                if not game:
+                    return self._json(404, {"error": "Game not found."})
+                if game.get("analysis"):
+                    # Reviews saved before engine lines recorded their squares still
+                    # work: the arrows are recovered from the PGN on load.
+                    analyze.backfill_line_squares(game["analysis"], game.get("pgn") or "")
+                game.update(_game_moves(game.get("pgn")))
+                return self._json(200, game)
+            if path == "/api/line":
+                game = store.get_game(query.get("id", [""])[0])
+                if not game:
+                    return self._json(404, {"error": "Game not found."})
+                try:
+                    ply = int(query.get("ply", ["0"])[0])
+                except ValueError:
+                    return self._json(400, {"error": "Bad ply."})
+                analysis = game.get("analysis") or {}
+                if analysis:
+                    analyze.backfill_line_squares(analysis, game.get("pgn") or "")
+                entries = analysis.get("moves") or []
+                if not 1 <= ply <= len(entries):
+                    return self._json(404, {"error": "No engine line here."})
+                line = ((entries[ply - 1].get("coach") or {}).get("notes") or {}).get("line") or []
+                if not line:
+                    return self._json(404, {"error": "No engine line here."})
+                played = _game_moves(game.get("pgn"))
+                positions = [played["startFen"]] + [m["fen"] for m in played["moves"]]
+                if ply - 1 >= len(positions):
+                    return self._json(404, {"error": "No engine line here."})
+                board = chess.Board(positions[ply - 1])
+                fens = [board.fen()]
+                for step in line:
+                    try:
+                        board.push(chess.Move.from_uci(step["uci"]))
+                    except (KeyError, ValueError, AssertionError):
+                        break
+                    fens.append(board.fen())
+                return self._json(200, {"fens": fens})
+            if path == "/api/job":
+                job = JOBS.get(query.get("id", [""])[0])
+                if not job:
+                    return self._json(404, {"error": "Unknown job."})
+                payload = {k: v for k, v in job.items() if k != "report"}
+                if job.get("status") == "done" and job.get("report"):
+                    payload["report"] = job["report"]
+                return self._json(200, payload)
+            if path.startswith("/api/"):
+                return self._json(404, {"error": "Unknown endpoint."})
+            return self._static(path)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._json(500, {"error": str(exc)})
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        try:
+            body = self._body()
+            if path == "/api/settings":
+                for key in ("chesscom", "lichess"):
+                    if key in body:
+                        value = (body.get(key) or "").strip()
+                        if value:
+                            store.save_player(key, value)
+                        else:
+                            store.set_setting("player." + key, "")
+                if "depth" in body:
+                    store.set_setting("depth", max(6, min(analyze.MAX_DEPTH,
+                                                            int(body["depth"] or DEFAULT_DEPTH))))
+                if "theme" in body:
+                    store.set_setting("theme", "dark" if body.get("theme") == "dark" else "light")
+                if "boardTheme" in body and body.get("boardTheme") in BOARD_THEMES:
+                    store.set_setting("boardTheme", body["boardTheme"])
+                if "pieceSet" in body and body.get("pieceSet") in PIECE_SETS:
+                    store.set_setting("pieceSet", body["pieceSet"])
+                if "bg" in body and body.get("bg") in BACKDROPS:
+                    store.set_setting("bg", body["bg"])
+                if "enginePath" in body:
+                    store.set_setting("enginePath", (body.get("enginePath") or "").strip())
+                return self._json(200, {"settings": _settings(), "engine": _engine_info()})
+            if path == "/api/sync":
+                site = body.get("site")
+                if site not in ("chesscom", "lichess"):
+                    return self._json(400, {"error": "Unknown site."})
+                max_games = max(1, min(200, int(body.get("max") or 50)))
+                result = _sync(site, max_games)
+                result["games"] = store.list_games(limit=200)
+                return self._json(200, result)
+            if path == "/api/analyze":
+                return self._json(200, _analyse(body))
+            if path == "/api/update/download":
+                update.start_download()
+                return self._json(200, dict(update.STATE))
+            if path == "/api/update/apply":
+                return self._json(200, {"result": update.apply_on_exit()})
+            if path == "/api/cancel":
+                CANCEL["flag"] = True
+                return self._json(200, {"ok": True})
+            if path == "/api/ping":
+                if LAST_PING["t"] is None:
+                    print("[chessreview] UI connected")
+                LAST_PING["t"] = time.time()
+                return self._json(200, {"ok": True})
+            if path == "/api/quit":
+                LAST_PING["t"] = 0
+                return self._json(200, {"ok": True})
+            return self._json(404, {"error": "Unknown endpoint."})
+        except sync.SyncError as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._json(500, {"error": str(exc)})
+
+
+def serve(host="127.0.0.1", port=0):
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    return httpd
+
+
+def quit_requested():
+    """True once /api/quit has been called."""
+    return LAST_PING["t"] == 0
+
+
+def stop_jobs(timeout=10.0):
+    """Stop any running analysis and wait for it to release its engines.
+
+    Exiting while a job is mid-search leaves its Stockfish children orphaned on
+    Windows, so the job has to unwind (closing its pool) before we shut down.
+    """
+    CANCEL["flag"] = True
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with JOBS_LOCK:
+            if not ACTIVE["job"]:
+                return
+        time.sleep(0.1)
+
+
+def watch(interval=2.0, grace=25.0, first_ping_timeout=90.0):
+    """Shut the server down once the UI window stops sending heartbeats."""
+    started = time.time()
+    while True:
+        time.sleep(interval)
+        last = LAST_PING["t"]
+        if last is None:
+            # no UI has connected yet: give the browser time to open, then give up
+            if time.time() - started > first_ping_timeout:
+                print("[chessreview] no UI ever connected; shutting down")
+                return True
+            continue
+        if quit_requested():
+            print("[chessreview] quit requested; shutting down")
+            return True
+        if time.time() - last > grace:
+            print("[chessreview] UI went away; shutting down")
+            return True

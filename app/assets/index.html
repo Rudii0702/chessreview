@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChessReview</title>
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">&#9822;</span>
+      <span class="brand-text">Chess<b>Review</b></span>
+    </div>
+    <div class="topbar-right">
+      <span class="chip" id="engineChip">engine</span>
+      <button class="chip update-chip" id="updateChip" hidden></button>
+      <button class="btn ghost on-dark" id="settingsBtn">Accounts &amp; settings</button>
+    </div>
+  </header>
+
+  <div class="layout">
+
+    <aside class="sidebar">
+      <div class="side-head">
+        <span>Your games</span>
+        <span class="pill" id="gameCount">0</span>
+      </div>
+      <div class="search-wrap">
+        <input id="search" class="search" placeholder="Search opponent or opening" autocomplete="off">
+      </div>
+      <div class="tabs" id="siteTabs">
+        <button class="tab active" data-site="all">All</button>
+        <button class="tab" data-site="chesscom">chess.com</button>
+        <button class="tab" data-site="lichess">lichess</button>
+      </div>
+      <div class="game-list" id="gameList"></div>
+      <button class="btn sync" id="syncBtn">&#8635; Sync games</button>
+    </aside>
+
+    <main class="board-col">
+      <div class="player-row" id="playerTop"></div>
+
+      <div class="board-wrap">
+        <div class="evalbar" id="evalBar" title="Evaluation">
+          <div class="evalbar-black" id="evalBlack"></div>
+          <div class="evalbar-white" id="evalWhite"></div>
+          <div class="evalbar-label" id="evalLabel"></div>
+        </div>
+        <div class="board" id="board">
+          <div class="squares" id="squares"></div>
+          <div class="pieces" id="pieces"></div>
+          <svg class="overlay" id="overlayArrows" viewBox="0 0 8 8" preserveAspectRatio="none"></svg>
+          <div class="board-badge" id="boardBadge"></div>
+        </div>
+      </div>
+
+      <div class="player-row" id="playerBottom"></div>
+
+      <div class="controls">
+        <button class="icon-btn" id="firstBtn" title="Start">&#9198;</button>
+        <button class="icon-btn" id="prevBtn" title="Previous move">&#9664;</button>
+        <button class="icon-btn" id="nextBtn" title="Next move">&#9654;</button>
+        <button class="icon-btn" id="lastBtn" title="End">&#9197;</button>
+        <button class="btn ghost small" id="flipBtn">&#8645; Flip</button>
+        <span class="ply-indicator" id="plyIndicator">&nbsp;</span>
+      </div>
+
+      <div class="graph-card">
+        <div class="graph-head">
+          <span>Evaluation</span>
+          <span class="graph-legend" id="graphLegend"></span>
+        </div>
+        <svg id="evalGraph" viewBox="0 0 1000 132" preserveAspectRatio="none"></svg>
+        <div class="graph-empty" id="graphEmpty">Run an analysis to see the evaluation graph</div>
+      </div>
+    </main>
+
+    <section class="report-col">
+
+      <div class="card coach-card" id="coachCard">
+        <div class="coach-head">
+          <span class="coach-avatar">&#9822;</span>
+          <div class="coach-id">
+            <span class="coach-name">Coach</span>
+            <span class="coach-title" id="coachTitle">waiting for a review</span>
+          </div>
+        </div>
+        <div class="coach-text" id="coachText">Pick a game on the left and hit <b>Analyze game</b>. I'll go through every move with you.</div>
+        <div class="coach-detail" id="coachDetail" hidden></div>
+        <div class="coach-actions">
+          <button class="btn ghost small" id="showBestBtn">Show best move</button>
+          <button class="btn ghost small" id="explainBtn">Explain</button>
+        </div>
+      </div>
+
+      <div class="card report-card">
+        <div class="card-head">
+          <span class="card-title">Game Review</span>
+          <span class="muted small" id="reportSub"></span>
+        </div>
+        <div class="accuracy-row" id="accuracyRow">
+          <div class="acc empty">Analyze a game to see accuracy</div>
+        </div>
+        <div class="class-table" id="classTable"></div>
+        <div class="review-verdict" id="reviewVerdict" hidden></div>
+        <div class="analyze-bar">
+          <button class="btn primary" id="analyzeBtn">Analyze game</button>
+          <label class="depth-label">Depth
+            <select id="depthSelect">
+              <option value="12">12 (fast)</option>
+              <option value="14">14</option>
+              <option value="16">16</option>
+              <option value="18" selected>18 (balanced)</option>
+              <option value="20">20</option>
+              <option value="22">22 (deep)</option>
+              <option value="24">24 (deeper)</option>
+              <option value="26">26 (strongest)</option>
+              <option value="30" title="Depth 30, stopping each position after 6 million nodes so a game still finishes quickly">30 (max)</option>
+            </select>
+          </label>
+        </div>
+        <div class="progress" id="progressWrap" hidden>
+          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+          <div class="progress-label" id="progressLabel">Starting engine…</div>
+        </div>
+      </div>
+
+      <div class="card moves-card">
+        <div class="card-head"><span class="card-title">Moves</span></div>
+        <div class="movelist" id="moveList">
+          <div class="empty-state">No moves yet</div>
+        </div>
+      </div>
+
+    </section>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <span>Accounts &amp; settings</span>
+        <button class="icon-btn" id="closeSettings">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>chess.com username</span>
+          <input id="setChesscom" placeholder="e.g. hikaru" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>lichess username</span>
+          <input id="setLichess" placeholder="e.g. thibault" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Default analysis depth</span>
+          <select id="setDepth">
+            <option value="12">12 — fastest</option>
+            <option value="14">14</option>
+            <option value="16">16</option>
+            <option value="18">18 — balanced (default)</option>
+            <option value="20">20</option>
+            <option value="22">22 — deep</option>
+            <option value="24">24 — deeper</option>
+            <option value="26">26 — strongest</option>
+            <option value="30">30 — maximum (node-capped)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Theme</span>
+          <select id="setTheme">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Board colours</span>
+          <select id="setBoard">
+            <option value="green">Green (classic)</option>
+            <option value="blue">Blue</option>
+            <option value="walnut">Walnut</option>
+            <option value="purple">Purple</option>
+            <option value="ice">Ice</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Piece set</span>
+          <select id="setPieces">
+            <option value="classic">Classic</option>
+            <option value="cburnett">Cburnett</option>
+            <option value="merida">Merida</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Background</span>
+          <select id="setBg">
+            <option value="default">Default</option>
+            <option value="felt">Felt</option>
+            <option value="slate">Slate</option>
+            <option value="wood">Wood</option>
+            <option value="mist">Mist</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Stockfish path <em class="muted">(optional — leave blank to use the bundled engine)</em></span>
+          <input id="setEngine" placeholder="C:\path\to\stockfish.exe" autocomplete="off">
+        </label>
+        <p class="muted small" id="settingsEngineInfo"></p>
+        <p class="muted small">Only your public games are downloaded. Nothing leaves this computer except the
+          requests to chess.com and lichess.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="cancelSettings">Cancel</button>
+        <button class="btn primary" id="saveSettings">Save</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script src="/js/app.js"></script>
+</body>
+</html>
