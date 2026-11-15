@@ -8,4 +8,4 @@ __version__ = "1.0.0"
 
 # owner/repo of the public GitHub repository holding the releases.
 # Set this once and every installed copy knows where to look for updates.
-REPO = "Rudit0702/chessreview"
+REPO = "Rudii0702/chessreview"
