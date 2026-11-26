@@ -739,7 +739,7 @@ function renderCoach() {
 const SOUND_FILES = {
   move: '/sounds/move.mp3',
   capture: '/sounds/capture.mp3',
-  check: '/sounds/check.mp3',
+  check: '/sounds/check.wav',
   checkmate: '/sounds/checkmate.wav',
 };
 const soundEls = {};

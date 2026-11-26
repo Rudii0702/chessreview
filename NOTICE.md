@@ -69,14 +69,14 @@ two-tone set, covered by the MIT licence.
 ## Move sounds
 
 `app/assets/sounds/move.mp3` and `capture.mp3` come from Lichess's "standard"
-sound set; `check.mp3` from its "woodland" set. They are part of the Lichess
-project (lila), distributed under AGPLv3+, and are included unmodified.
+sound set. They are part of the Lichess project (lila), distributed under
+AGPLv3+, and are included unmodified.
 
 - Source: <https://github.com/lichess-org/lila/tree/master/public/sound>
 - Licence text: <https://www.gnu.org/licenses/agpl-3.0.txt>
 
-`app/assets/sounds/checkmate.wav` was synthesised for this project and is
-covered by the same MIT licence as the rest of the app.
+`app/assets/sounds/check.wav` and `checkmate.wav` were synthesised for this
+project and are covered by the same MIT licence as the rest of the app.
 
 ## Python libraries
 
