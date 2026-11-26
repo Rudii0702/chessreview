@@ -1014,6 +1014,41 @@ function repaintPieces() {
   renderPieces(stepFen() || state.fens[state.ply]);
 }
 
+// The server discovers every bundled set, so a folder of twelve SVGs appears in
+// this list without another line of code here. Three favourites lead, the
+// original set sits last.
+const SET_LABELS = {
+  chessnut: 'Chessnut (chess.com style)',
+  cburnett: 'Cburnett (lichess classic)',
+  merida: 'Merida',
+  classic: 'Classic (original)',
+  'kiwen-suwi': 'Kiwen Suwi',
+  'minimal-warmth': 'Minimal Warmth',
+  'shahi-ivory-brown': 'Shahi Ivory Brown',
+  icpieces: 'IC Pieces',
+  mpchess: 'MP Chess',
+  xkcd: 'xkcd',
+};
+
+function setLabel(name) {
+  if (SET_LABELS[name]) return SET_LABELS[name];
+  return name.split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+function fillPieceSets(names) {
+  const sel = $('#setPieces');
+  if (!sel) return;
+  const lead = ['chessnut', 'cburnett', 'merida'];
+  const tail = ['classic'];
+  const list = (names && names.length ? names.slice() : ['chessnut', 'classic'])
+    .sort((a, b) => setLabel(a).localeCompare(setLabel(b)));
+  const order = lead.filter((n) => list.indexOf(n) >= 0)
+    .concat(list.filter((n) => lead.indexOf(n) < 0 && tail.indexOf(n) < 0))
+    .concat(tail.filter((n) => list.indexOf(n) >= 0));
+  sel.innerHTML = order.map((n) =>
+    '<option value="' + esc(n) + '">' + esc(setLabel(n)) + '</option>').join('');
+}
+
 function openSettings() {
   $('#setChesscom').value = state.settings.chesscom || '';
   $('#setLichess').value = state.settings.lichess || '';
@@ -1206,6 +1241,7 @@ async function init() {
   try {
     boot = await api('/api/bootstrap');
     state.settings = boot.settings;
+    fillPieceSets(boot.pieceSets);
     applyTheme(boot.settings.theme);
     applyLook();
     state.games = boot.games;

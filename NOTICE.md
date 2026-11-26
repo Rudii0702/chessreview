@@ -20,14 +20,51 @@ distributions of Stockfish.
 
 ## Piece sets
 
-- **Classic** (`app/assets/pieces/*.svg`) — the bundled two-tone set.
-- **Cburnett** (`app/assets/pieces/cburnett/`) — Colin M.L. Burnett, GPLv2+.
-- **Chessnut** (`app/assets/pieces/chessnut/`, the default) — Alexis Luengas,
-  Apache 2.0. <https://github.com/LexLuengas/chessnut-pieces>
-- **Merida** (`app/assets/pieces/merida/`) — Armando Hernandez Marroquin, CC BY 3.0.
+All sets come from the Lichess piece-set collection
+(<https://github.com/lichess-org/lila/tree/master/public/piece>) and keep their
+own licences. Chessnut is the default; “Classic” is this project's original
+two-tone set, covered by the MIT licence.
 
-The alternate sets were obtained from the Lichess piece-set collection
-(<https://github.com/lichess-org/lila/tree/master/public/piece>).
+| Set | Author | Licence |
+| --- | --- | --- |
+| `classic` | this project | MIT |
+| `alpha` | Eric Bentzen | "free for personal non commercial use" (see [zip](http://www.enpassant.dk/chess/downl/alpha.zip)) |
+| `anarcandy` | [caderek](https://github.com/caderek) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `caliente` | [avi](https://github.com/avi-0/caliente) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `california` | [Jerry S.](https://sites.google.com/view/jerrychess/home) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `cardinal` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `cburnett` | [Colin M.L. Burnett](https://en.wikipedia.org/wiki/User:Cburnett) | [GPLv2+](https://www.gnu.org/licenses/gpl-2.0.txt) |
+| `celtic` | [Maurizio Monge](https://github.com/maurimo/chess-art) | [MIT](https://github.com/maurimo/chess-art/blob/main/LICENSE) |
+| `chess7` | [Style-7](http://www.styleseven.com/) | "freeware" |
+| `chessboart` | [Michał Fudalej / ChessboArt](https://chessboart.com) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `chessnut` | [Alexis Luengas](https://github.com/LexLuengas) | [Apache 2.0](https://github.com/LexLuengas/chessnut-pieces/blob/master/LICENSE.txt) |
+| `companion` | David L. Brown | ["freeware"](http://www.enpassant.dk/chess/fonteng.htm#GC) |
+| `cooke` | [fejfar](https://github.com/fejfar) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `dubrovny` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `fantasy` | [Maurizio Monge](https://github.com/maurimo/chess-art) | [MIT](https://github.com/maurimo/chess-art/blob/main/LICENSE) |
+| `fresca` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `gioco` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `icpieces` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `kiwen-suwi` | [neverRare](https://github.com/neverRare) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| `leipzig` | Armando Hernandez Marroquin | ["freeware"](http://www.enpassant.dk/chess/fonteng.htm#LEIPZIG) |
+| `letter` | [usolando](https://lichess.org/@/usolando) | AGPLv3+ |
+| `maestro` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `merida` | Armando Hernandez Marroquin | [GPLv2+](https://www.gnu.org/licenses/gpl-2.0.txt) |
+| `minimal-warmth` | [blunder_reign](https://lichess.org/@/blunder_reign) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `mpchess` | [Maxime Chupin](https://github.com/chupinmaxime) | [GPL3v3+](https://www.gnu.org/licenses/quick-guide-gplv3.en.html) |
+| `papercut` | [Nikolay Anzarov](https://nikoichu.itch.io/) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| `pirouetti` | [pirouetti](https://lichess.org/@/pirouetti) | AGPLv3+ |
+| `pixel` | therealqtpi | AGPLv3+ |
+| `reillycraig` | [Reilly Craig](https://instagram.com/fader_) | — |
+| `rhosgfx` | [RhosGFX](https://rhosgfx.itch.io/) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `riohacha` | — | — |
+| `shahi-ivory-brown` | Tamer Karatekin | Free for personal and commercial use, but non-derivative non-modify license (Şahî Chess & Shatranj Font License v1.0 – https://github.com/TamerKaratekin/shahi-chess-shatranj-font/blob/main/LICENSE.txt) |
+| `shapes` | [flugsio](https://github.com/flugsio/chess_shapes) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `spatial` | [Maurizio Monge](https://github.com/maurimo/chess-art) | [MIT](https://github.com/maurimo/chess-art/blob/main/LICENSE) |
+| `staunty` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `tatiana` | sadsnake1 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+| `totoy` | [Kosal Sen](https://github.com/lichess-org/lila) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| `xkcd` | [Randall Munroe](https://xkcd.com/about) | [CC BY-NC-SA 2.5](https://xkcd.com/license.html) |
 
 ## Move sounds
 

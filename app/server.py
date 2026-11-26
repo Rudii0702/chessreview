@@ -50,7 +50,34 @@ def set_asset_dir(path):
 # ---------------------------------------------------------------- helpers
 
 BOARD_THEMES = {"green", "blue", "walnut", "purple", "ice"}
-PIECE_SETS = {"chessnut", "classic", "cburnett", "merida"}
+CLASSIC_SET = "classic"
+DEFAULT_PIECE_SET = "chessnut"
+_SET_CACHE = {"root": None, "sets": None}
+
+
+def piece_sets():
+    """Every complete piece set under assets/pieces, plus the flat classic one.
+
+    Discovered from disk, so adding a theme is just dropping its folder in:
+    twelve <colour><piece>.svg files and it shows up in Settings.
+    """
+    root = os.path.join(ASSET_DIR, "pieces")
+    if _SET_CACHE["root"] == root and _SET_CACHE["sets"] is not None:
+        return _SET_CACHE["sets"]
+    found = {CLASSIC_SET}
+    try:
+        for name in os.listdir(root):
+            folder = os.path.join(root, name)
+            if not os.path.isdir(folder):
+                continue
+            needed = [colour + piece + ".svg" for colour in "wb" for piece in "KQRBNP"]
+            if all(os.path.isfile(os.path.join(folder, n)) for n in needed):
+                found.add(name)
+    except OSError:
+        pass
+    _SET_CACHE["root"] = root
+    _SET_CACHE["sets"] = found
+    return found
 BACKDROPS = {"default", "felt", "slate", "wood", "mist"}
 
 DEFAULT_DEPTH = 18
@@ -80,8 +107,8 @@ def _settings():
         "theme": "dark" if store.get_setting("theme", "light") == "dark" else "light",
         "boardTheme": store.get_setting("boardTheme", "green") if store.get_setting(
             "boardTheme", "green") in BOARD_THEMES else "green",
-        "pieceSet": store.get_setting("pieceSet", "chessnut") if store.get_setting(
-            "pieceSet", "chessnut") in PIECE_SETS else "chessnut",
+        "pieceSet": store.get_setting("pieceSet", DEFAULT_PIECE_SET)
+        if store.get_setting("pieceSet", DEFAULT_PIECE_SET) in piece_sets() else DEFAULT_PIECE_SET,
         "bg": store.get_setting("bg", "default") if store.get_setting(
             "bg", "default") in BACKDROPS else "default",
         "enginePath": store.get_setting("enginePath", "") or "",
@@ -293,6 +320,7 @@ class Handler(BaseHTTPRequestHandler):
                     "players": store.get_players(),
                     "games": store.list_games(limit=200),
                     "engine": _engine_info(),
+                    "pieceSets": sorted(piece_sets()),
                     "classOrder": analyze.CLASS_ORDER,
                     "classLabel": analyze.CLASS_LABEL,
                     "version": version.__version__,
@@ -378,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
                     store.set_setting("theme", "dark" if body.get("theme") == "dark" else "light")
                 if "boardTheme" in body and body.get("boardTheme") in BOARD_THEMES:
                     store.set_setting("boardTheme", body["boardTheme"])
-                if "pieceSet" in body and body.get("pieceSet") in PIECE_SETS:
+                if "pieceSet" in body and body.get("pieceSet") in piece_sets():
                     store.set_setting("pieceSet", body["pieceSet"])
                 if "bg" in body and body.get("bg") in BACKDROPS:
                     store.set_setting("bg", body["bg"])
