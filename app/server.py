@@ -31,6 +31,8 @@ MIME = {
     ".woff2": "font/woff2",
     ".tsv": "text/tab-separated-values; charset=utf-8",
     ".ico": "image/x-icon",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
 }
 
 JOBS = {}
@@ -48,7 +50,7 @@ def set_asset_dir(path):
 # ---------------------------------------------------------------- helpers
 
 BOARD_THEMES = {"green", "blue", "walnut", "purple", "ice"}
-PIECE_SETS = {"classic", "cburnett", "merida"}
+PIECE_SETS = {"chessnut", "classic", "cburnett", "merida"}
 BACKDROPS = {"default", "felt", "slate", "wood", "mist"}
 
 DEFAULT_DEPTH = 18
@@ -78,8 +80,8 @@ def _settings():
         "theme": "dark" if store.get_setting("theme", "light") == "dark" else "light",
         "boardTheme": store.get_setting("boardTheme", "green") if store.get_setting(
             "boardTheme", "green") in BOARD_THEMES else "green",
-        "pieceSet": store.get_setting("pieceSet", "classic") if store.get_setting(
-            "pieceSet", "classic") in PIECE_SETS else "classic",
+        "pieceSet": store.get_setting("pieceSet", "chessnut") if store.get_setting(
+            "pieceSet", "chessnut") in PIECE_SETS else "chessnut",
         "bg": store.get_setting("bg", "default") if store.get_setting(
             "bg", "default") in BACKDROPS else "default",
         "enginePath": store.get_setting("enginePath", "") or "",

@@ -143,6 +143,41 @@ def _data_dir():
     return store.data_dir()
 
 
+def _start_menu_shortcut():
+    """Put ChessReview in the Start menu so Windows search can find it.
+
+    A bare exe is invisible to Start-menu search: Windows only indexes shortcuts
+    and apps it was told about. Writing the shortcut on every launch also
+    repairs it after someone moves the exe to another folder.
+    """
+    if not FROZEN:
+        return
+    programs = os.path.join(os.environ.get("APPDATA", ""),
+                            "Microsoft", "Windows", "Start Menu", "Programs")
+    if not os.path.isdir(programs):
+        return
+    exe = os.path.abspath(sys.executable)
+    lnk = os.path.join(programs, "ChessReview.lnk")
+    quote = lambda p: p.replace("'", "''")  # noqa: E731 - PowerShell literals
+    script = (
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+        "$s.TargetPath = '%s';"
+        "$s.WorkingDirectory = '%s';"
+        "$s.IconLocation = '%s,0';"
+        "$s.Description = 'ChessReview - chess.com and lichess game review';"
+        "$s.Save()"
+    ) % (quote(lnk), quote(exe), quote(os.path.dirname(exe)), quote(exe))
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+             "-Command", script],
+            capture_output=True, timeout=25, creationflags=0x08000000,
+        )
+        print("[chessreview] start menu shortcut:", lnk)
+    except Exception:  # noqa: BLE001 - a missing shortcut must not stop the app
+        traceback.print_exc()
+
+
 def _auto_update():
     """Check for a newer release and fetch it quietly in the background."""
     time.sleep(6)  # let the window and the game list load first
@@ -186,6 +221,7 @@ def main(argv):
     print("[chessreview] listening on", url)
 
     threading.Thread(target=_auto_update, daemon=True).start()
+    threading.Thread(target=_start_menu_shortcut, daemon=True).start()
     # Pull games in on launch, then keep watching for games finished while the
     # app is open so they can be reviewed straight away.
     server.start_autosync()

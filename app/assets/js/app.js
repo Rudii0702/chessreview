@@ -92,7 +92,7 @@ const PIECE_FILES = { k: 'K', q: 'Q', r: 'R', b: 'B', n: 'N', p: 'P' };
 function pieceUrl(p) {
   // The bundled set is the original two-tone naming; the alternatives use the
   // usual wK/bK piece-set layout.
-  const set = state.settings.pieceSet || 'classic';
+  const set = state.settings.pieceSet || 'chessnut';
   if (set === 'classic') return '/pieces/' + p.type + (p.color === 'w' ? 'lt' : 'dt') + '.svg';
   return '/pieces/' + set + '/' + p.color + PIECE_FILES[p.type] + '.svg';
 }
@@ -731,6 +731,50 @@ function renderCoach() {
   detail.hidden = !state.showDetail;
 }
 
+// ------------------------------------------------------------------ sound
+
+// The wooden click and the harder capture are lichess's standard set; the
+// check chime is theirs too, and the closing thump was built for this app.
+// Castling knocks twice, because two pieces really do move.
+const SOUND_FILES = {
+  move: '/sounds/move.mp3',
+  capture: '/sounds/capture.mp3',
+  check: '/sounds/check.mp3',
+  checkmate: '/sounds/checkmate.wav',
+};
+const soundEls = {};
+
+function playSound(name) {
+  let el = soundEls[name];
+  if (!el) {
+    const src = SOUND_FILES[name];
+    if (!src) return;
+    el = new Audio(src);
+    el.preload = 'auto';
+    el.volume = 0.5;
+    soundEls[name] = el;
+  }
+  try {
+    el.currentTime = 0;
+    const playing = el.play();
+    // Blocked audio (no device, or before the first click) is not an error.
+    if (playing && playing.catch) playing.catch(() => {});
+  } catch (e) { /* a sound must never break navigation */ }
+}
+
+function playMoveSound(mv) {
+  const san = (mv && mv.san) || '';
+  if (!san) return;
+  const mate = san.indexOf('#') >= 0;
+  const check = san.indexOf('+') >= 0 && !mate;
+  const castle = /^O-O/.test(san);
+  const capture = san.indexOf('x') >= 0;
+  playSound(capture ? 'capture' : 'move');
+  if (castle) setTimeout(() => playSound('move'), 110);
+  if (mate) setTimeout(() => playSound('checkmate'), 120);
+  else if (check) setTimeout(() => playSound('check'), 90);
+}
+
 // ------------------------------------------------------------------ navigation
 
 function goTo(ply, animate) {
@@ -752,6 +796,8 @@ function goTo(ply, animate) {
   state.ply = next;
   state.step = null;
   renderPieces(state.fens[next], from, to);
+  // Only a real step forward makes a sound; jumps around the game stay quiet.
+  if (from !== null && from !== undefined) playMoveSound(state.moves[next - 1]);
   highlight();
   drawArrows();
   renderBadge();
@@ -974,7 +1020,7 @@ function openSettings() {
   $('#setDepth').value = String(state.settings.depth || 18);
   $('#setTheme').value = state.settings.theme === 'dark' ? 'dark' : 'light';
   $('#setBoard').value = state.settings.boardTheme || 'green';
-  $('#setPieces').value = state.settings.pieceSet || 'classic';
+  $('#setPieces').value = state.settings.pieceSet || 'chessnut';
   $('#setBg').value = state.settings.bg || 'default';
   $('#setEngine').value = state.settings.enginePath || '';
   $('#settingsEngineInfo').textContent = engineInfoText(state.engineInfo);
