@@ -25,10 +25,11 @@ datas = [
 # this once, on the first review. The archive is reused until the binary changes.
 engine_xz = os.path.join(ENGINE_DIR, "stockfish.xz")
 if engine_bins:
-    newest = max(os.path.getmtime(b) for b in engine_bins)
-    if not os.path.isfile(engine_xz) or os.path.getmtime(engine_xz) < newest:
+    # Newest wins: a leftover binary from an older fetch must not be bundled.
+    engine_bin = max(engine_bins, key=os.path.getmtime)
+    if not os.path.isfile(engine_xz) or os.path.getmtime(engine_xz) < os.path.getmtime(engine_bin):
         part = engine_xz + ".part"
-        with open(engine_bins[0], "rb") as src, lzma.open(part, "wb", preset=6) as out:
+        with open(engine_bin, "rb") as src, lzma.open(part, "wb", preset=6) as out:
             shutil.copyfileobj(src, out, 1 << 20)
         os.replace(part, engine_xz)
     datas.append((engine_xz, "engine"))

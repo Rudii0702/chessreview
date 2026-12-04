@@ -58,21 +58,6 @@ def find_edge():
     return None
 
 
-def prewarm_window():
-    """Load the .NET/WebView2 side while the server is still starting.
-
-    Importing pythonnet and the WinForms backend is a few hundred milliseconds of
-    assembly loading that used to happen after the server was ready, in front of
-    an empty screen. Started in a thread at the top of main() it overlaps with
-    store init and the shortcut check instead. Failures are left for the real
-    import to report, so a broken runtime still falls back to the Edge window.
-    """
-    try:
-        import webview.platforms.winforms  # noqa: F401 - importing is the point
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def launch_app_window(url):
     """Open the UI in its own WebView2 window.
 
@@ -165,8 +150,8 @@ def _start_menu_shortcut():
     """Put ChessReview in the Start menu so Windows search can find it.
 
     A bare exe is invisible to Start-menu search: Windows only indexes shortcuts
-    and apps it was told about. Writing the shortcut on every launch also
-    repairs it after someone moves the exe to another folder.
+    and apps it was told about. The marker below means it is only rewritten when
+    the exe path changes, which also repairs it after someone moves the exe.
     """
     if not FROZEN:
         return
@@ -240,9 +225,6 @@ def main(argv):
         port = int(_arg_value(argv, "--port", 0))
     except (TypeError, ValueError):
         port = 0
-
-    if not headless:
-        threading.Thread(target=prewarm_window, daemon=True).start()
 
     import server
     import store

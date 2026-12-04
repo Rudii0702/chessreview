@@ -1,9 +1,10 @@
 """Where the Stockfish binary lives, and how it gets there.
 
 The one-file build writes every bundled file into a temp folder before Python
-starts, so a 99 MB engine made the launch cost ~1.2 s on its own. The engine now
-travels xz-compressed (~30 MB) and is decompressed once into the data folder the
-first time a review needs it. Launch never touches it.
+starts, so the raw 99 MB engine made the launch cost ~1.2 s on its own. The
+engine now travels xz-compressed (71 MB: Stockfish's universal binary is
+incompressible) and is decompressed once into the data folder the first time a
+review needs it. Launch never touches it.
 
 Split out of the review module so the server can report engine status without
 importing chess, the engine client, the coach and the opening book.
@@ -32,7 +33,7 @@ def data_engine_path():
     return os.path.join(store.data_dir(), "engine", ENGINE_NAME)
 
 
-def find_engine(explicit=None):
+def _candidates(explicit=None):
     candidates = []
     if explicit:
         candidates.append(explicit)
@@ -55,7 +56,12 @@ def find_engine(explicit=None):
             for name in sorted(os.listdir(folder)):
                 if name.lower().endswith(".exe"):
                     candidates.append(os.path.join(folder, name))
-    for c in candidates:
+    return candidates
+
+
+def find_engine(explicit=None):
+    """A stockfish binary that exists on this machine, or ""."""
+    for c in _candidates(explicit):
         if c and os.path.isfile(c):
             return c
     # Last resort: a stockfish on PATH, for a developer running from source.
@@ -67,8 +73,6 @@ def engine_status(explicit=None):
     ready = find_engine(explicit)
     if ready:
         return ready
-    if explicit or os.environ.get("CHESSREVIEW_ENGINE"):
-        return ""  # asked for a specific engine and it is not there
     return data_engine_path() if payload_path() else ""
 
 
@@ -76,34 +80,40 @@ def _stamp_path():
     return os.path.join(os.path.dirname(data_engine_path()), "version.txt")
 
 
+def _stamped(dest, app_version):
+    """True when this unpacked engine belongs to the running app version."""
+    if not os.path.isfile(dest):
+        return False
+    try:
+        with open(_stamp_path(), encoding="utf-8") as fh:
+            return fh.read().strip() == app_version
+    except OSError:
+        return False
+
+
 def ensure_engine(explicit=None):
     """A runnable engine, decompressing the bundled copy the first time.
 
     The unpacked copy is stamped with the app version, so a release that bundles
-    a newer Stockfish replaces it instead of silently using the old one.
+    a newer Stockfish replaces it instead of silently using the old one. A saved
+    engine path that no longer exists (for example one pointing at an old temp
+    folder) falls back to the bundled engine rather than failing the review.
     """
-    if explicit:
-        return find_engine(explicit) or ""
-    if os.environ.get("CHESSREVIEW_ENGINE"):
-        return find_engine(None) or ""
+    if explicit and os.path.isfile(explicit):
+        return explicit
     import version
 
     dest = data_engine_path()
-    if os.path.isfile(dest):
-        try:
-            with open(_stamp_path(), encoding="utf-8") as fh:
-                built = fh.read().strip()
-        except OSError:
-            built = ""
-        if built == version.__version__:
-            return dest
+    if _stamped(dest, version.__version__):
+        return dest
     payload = payload_path()
     if not payload:
-        return dest if os.path.isfile(dest) else (find_engine(None) or "")
+        return find_engine(None) or ""
     import lzma
 
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part = dest + ".part"
+    # A pid-unique temp name: two instances must never write the same part file.
+    part = "%s.%d.part" % (dest, os.getpid())
     try:
         with lzma.open(payload, "rb") as src, open(part, "wb") as out:
             shutil.copyfileobj(src, out, 1 << 20)
