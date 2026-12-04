@@ -19,7 +19,7 @@ import store
 import timing
 import update
 import version
-from engine_find import engine_status, ensure_engine, find_engine
+from engine_find import engine_status, ensure_engine, find_engine, payload_path
 from errors import SyncError
 
 timing.mark("server imported")
@@ -228,7 +228,7 @@ def _run_job(job_id, game_id, depth, engine_path):
         # (~100 MB, a few seconds) instead of paying for it on every launch.
         # Say what is happening: otherwise the progress panel looks stuck.
         engine_path = engine_path or None
-        if not find_engine(engine_path):
+        if payload_path() and not find_engine(engine_path):
             job.update(note="Preparing Stockfish \u2014 one-time setup, about 100 MB\u2026")
         engine_path = ensure_engine(engine_path) or engine_path
         job.update(note="")

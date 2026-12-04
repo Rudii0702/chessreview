@@ -9,6 +9,7 @@ review needs it. Launch never touches it.
 Split out of the review module so the server can report engine status without
 importing chess, the engine client, the coach and the opening book.
 """
+import hashlib
 import os
 import shutil
 import sys
@@ -63,10 +64,11 @@ def find_engine(explicit=None):
     for c in _candidates(explicit):
         if c and os.path.isfile(c):
             return c
-    # The unpacked copy only counts for the version that produced it; anything
-    # older is ignored so a caller can never quietly run a stale engine.
+    # The unpacked copy only counts when it came from the payload this build
+    # ships; a different Stockfish is ignored so a caller can never quietly run
+    # a stale engine.
     dest = data_engine_path()
-    if _stamped(dest, _app_version()):
+    if _stamped(dest, payload_id()):
         return dest
     # Last resort: a stockfish on PATH, for a developer running from source.
     return shutil.which("stockfish") or ""
@@ -80,23 +82,47 @@ def engine_status(explicit=None):
     return data_engine_path() if payload_path() else ""
 
 
-def _app_version():
-    import version
+def payload_id():
+    """What the packaged engine is: the archive's size and sha256.
 
-    return version.__version__
+    Keyed to the payload, not the app version: most releases ship the identical
+    Stockfish, and re-unpacking 100 MB for a version bump is a cost with no
+    benefit. build.spec writes the digest next to the archive.
+    """
+    payload = payload_path()
+    if not payload:
+        return ""
+    size = os.path.getsize(payload)
+    digest = ""
+    try:
+        with open(payload + ".id", encoding="utf-8") as fh:
+            digest = fh.read().strip()
+    except OSError:
+        pass
+    if not digest:
+        # A build without the sidecar: hash both ends, which stays stable across
+        # launches and costs far less than decompressing the archive.
+        h = hashlib.sha256()
+        with open(payload, "rb") as fh:
+            h.update(fh.read(1 << 16))
+            if size > (2 << 16):
+                fh.seek(-(1 << 16), os.SEEK_END)
+                h.update(fh.read(1 << 16))
+        digest = h.hexdigest()
+    return "%d-%s" % (size, digest[:16])
 
 
 def _stamp_path():
-    return os.path.join(os.path.dirname(data_engine_path()), "version.txt")
+    return os.path.join(os.path.dirname(data_engine_path()), "engine.id")
 
 
-def _stamped(dest, app_version):
-    """True when this unpacked engine belongs to the running app version."""
-    if not os.path.isfile(dest):
+def _stamped(dest, ident):
+    """True when the unpacked engine came from exactly this payload."""
+    if not ident or not os.path.isfile(dest):
         return False
     try:
         with open(_stamp_path(), encoding="utf-8") as fh:
-            return fh.read().strip() == app_version
+            return fh.read().strip() == ident
     except OSError:
         return False
 
@@ -104,16 +130,17 @@ def _stamped(dest, app_version):
 def ensure_engine(explicit=None):
     """A runnable engine, decompressing the bundled copy the first time.
 
-    The unpacked copy is stamped with the app version, so a release that bundles
-    a newer Stockfish replaces it instead of silently using the old one. A saved
-    engine path that no longer exists (for example one pointing at an old temp
-    folder) falls back to the bundled engine rather than failing the review.
+    The unpacked copy is stamped with the payload's identity, so a release that
+    ships a newer Stockfish replaces it instead of silently using the old one,
+    while a release that ships the same one keeps it. A saved engine path that
+    no longer exists (for example one pointing at an old temp folder) falls back
+    to the bundled engine rather than failing the review.
     """
     if explicit and os.path.isfile(explicit):
         return explicit
-    app_version = _app_version()
     dest = data_engine_path()
-    if _stamped(dest, app_version):
+    ident = payload_id()
+    if _stamped(dest, ident):
         return dest
     payload = payload_path()
     if not payload:
@@ -131,9 +158,26 @@ def ensure_engine(explicit=None):
         if magic != b"MZ" or os.path.getsize(part) < (20 << 20):
             raise RuntimeError("the bundled engine unpacked damaged; "
                                "set an engine path in Settings to use your own")
-        os.replace(part, dest)
+        # Another instance may have finished while this one was decompressing.
+        if _stamped(dest, ident):
+            os.remove(part)
+            return dest
+        try:
+            os.replace(part, dest)
+        except OSError:
+            # Windows will not replace an exe another instance has open. If that
+            # copy is this same payload it is fine to review with it.
+            if not _stamped(dest, ident):
+                raise
+            os.remove(part)
+            print("[chessreview] engine is open in another window; using it")
+            return dest
         with open(_stamp_path(), "w", encoding="utf-8") as fh:
-            fh.write(app_version)
+            fh.write(ident)
+        try:
+            os.remove(os.path.join(os.path.dirname(dest), "version.txt"))
+        except OSError:
+            pass  # no legacy stamp, or it is locked; harmless either way
     except BaseException:
         try:
             os.remove(part)

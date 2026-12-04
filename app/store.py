@@ -4,6 +4,8 @@ import os
 import sqlite3
 import threading
 
+from labels import ANALYZER_VERSION
+
 _LOCK = threading.Lock()
 _READY = False
 
@@ -146,8 +148,6 @@ def list_games(site=None, limit=100, query=None):
         args.append(int(limit))
         rows = [dict(r) for r in conn.execute(sql, args)]
 
-        from analyze import ANALYZER_VERSION
-
         for r in rows:
             # A review from an older classifier is treated as missing, so the
             # sidebar badge matches what the report card will actually show.
@@ -174,7 +174,6 @@ def get_game(game_id):
         if a:
             try:
                 payload = json.loads(a["payload"])
-                from analyze import ANALYZER_VERSION
 
                 # Ignore reviews produced by an older classifier: showing them
                 # would silently keep stale labels on screen.

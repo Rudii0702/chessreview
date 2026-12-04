@@ -33,16 +33,12 @@ import coach as coach_mod
 import openings
 from chessmath import PIECE_VALUE, exchange_value, material, material_from, sacrifice_amount
 from engine_find import find_engine
-from labels import CLASS_LABEL, CLASS_ORDER, MAX_DEPTH
+from labels import ANALYZER_VERSION, CLASS_LABEL, CLASS_ORDER, MAX_DEPTH
 
 # This build has no console of its own, and Windows gives every console subprocess
 # a console window: without this flag each engine in the pool flashes up a black
 # terminal (a new Windows Terminal tab on Windows 11) — ten per review.
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-
-# Bump whenever classification or scoring changes, so saved reviews from an older
-# engine are not shown as if they were current.
-ANALYZER_VERSION = 6
 
 DEEP_DEPTH = 24  # from here the pool widens and the verify pass stops paying off
 # Pure depth stops being usable past 26 (a 57-move game took 84s at 26 and would

@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec: one self-contained ChessReview.exe."""
+import hashlib
 import lzma
 import os
 import shutil
@@ -32,7 +33,16 @@ if engine_bins:
         with open(engine_bin, "rb") as src, lzma.open(part, "wb", preset=6) as out:
             shutil.copyfileobj(src, out, 1 << 20)
         os.replace(part, engine_xz)
+    # The digest is the archive's identity at runtime, so an update that ships
+    # the same Stockfish does not re-unpack it (engine_find.payload_id).
+    digest = hashlib.sha256()
+    with open(engine_xz, "rb") as src:
+        for chunk in iter(lambda: src.read(1 << 20), b""):
+            digest.update(chunk)
+    with open(engine_xz + ".id", "w", encoding="utf-8") as fh:
+        fh.write(digest.hexdigest())
     datas.append((engine_xz, "engine"))
+    datas.append((engine_xz + ".id", "engine"))
 # The UI opens in a WebView2 window (pywebview over pythonnet), so the .NET
 # runtime shim and WebView2 interop assemblies have to travel with the exe.
 datas += collect_data_files("pythonnet")
@@ -72,5 +82,3 @@ exe = EXE(
     disable_windowed_traceback=False,
     icon=os.path.join(APP, "assets", "icon.ico"),
 )
-
-app = BUNDLE(exe, name="ChessReview.app", bundle_identifier=None) if False else None

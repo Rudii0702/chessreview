@@ -147,12 +147,21 @@ def install_script(target, new_file, pid):
         # path inside the PowerShell string survives.
         'powershell -NoProfile -Command "while (Get-Process -Id %d -ErrorAction'
         ' SilentlyContinue) { Start-Sleep -Milliseconds 400 }"' % pid,
-        'copy /y "%NEW%" "%TARGET%" >nul 2>&1',
-        'if exist "%NEW%" del "%NEW%" >nul 2>&1',
+        # Copy beside the target first and only then move it into place: a disk
+        # that fills up or a power cut mid-copy leaves the working exe untouched
+        # and the good download intact, instead of a truncated app.
+        'copy /y "%NEW%" "%TARGET%.new" >nul 2>&1',
+        "if errorlevel 1 goto failed",
+        'move /y "%TARGET%.new" "%TARGET%" >nul 2>&1',
+        "if errorlevel 1 goto failed",
+        'del "%NEW%" >nul 2>&1',
+        "exit /b 0",
+        ":failed",
+        'del "%TARGET%.new" >nul 2>&1',
+        "exit /b 1",
         # The script is not deleted from inside itself: cmd keeps reading the file
         # as it runs, and removing it makes cmd print "the batch file cannot be
         # found". It is overwritten by the next update and cleaned up on launch.
-        "exit /b 0",
         "",
     ]
     with open(script, "w", encoding="utf-8", newline="\r\n") as fh:
