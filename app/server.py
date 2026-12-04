@@ -10,14 +10,19 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import chess
-import chess.pgn
-
-import analyze
+# Only modules that are cheap to import live up here: everything the server
+# needs at launch, and nothing it only needs once a game is reviewed or synced.
+# `analyze` and `sync` pull in chess, the engine client and the opening book, so
+# they are imported inside the handlers that use them instead.
+import labels
 import store
-import sync
+import timing
 import update
 import version
+from engine_find import engine_status, ensure_engine
+from errors import SyncError
+
+timing.mark("server imported")
 
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 
@@ -117,6 +122,8 @@ def _settings():
 
 def _game_moves(pgn_text):
     """SAN/UCI/FEN for every ply, so the board works before analysis."""
+    import chess.pgn
+
     game = chess.pgn.read_game(io.StringIO(pgn_text or ""))
     if game is None:
         return {"startFen": "", "moves": []}
@@ -134,15 +141,19 @@ def _game_moves(pgn_text):
 
 
 def _engine_info():
-    path = analyze.find_engine(_settings().get("enginePath") or None)
+    # engine_status never unpacks: the bundled engine is decompressed on the first
+    # review, not while the window is opening.
+    path = engine_status(_settings().get("enginePath") or None)
     return {"path": path or "", "found": bool(path)}
 
 
 def _sync(site, max_games):
+    import sync
+
     username = _settings().get(site) or ""
     if not username:
-        raise sync.SyncError("Add your %s username first." %
-                             ("chess.com" if site == "chesscom" else "lichess"))
+        raise SyncError("Add your %s username first." %
+                        ("chess.com" if site == "chesscom" else "lichess"))
     games = sync.fetch(site, username, max_games=max_games)
     added = store.upsert_games(games)
     store.save_player(site, username)
@@ -206,11 +217,16 @@ def start_autosync(first=4.0, interval=AUTOSYNC_INTERVAL):
 
 
 def _run_job(job_id, game_id, depth, engine_path):
+    import analyze
+
     job = JOBS[job_id]
     try:
         game = store.get_game(game_id)
         if not game:
             raise RuntimeError("Game not found.")
+        # First review after an install or update unpacks the bundled engine
+        # (a couple of seconds) instead of paying for it on every launch.
+        engine_path = ensure_engine(engine_path or None) or engine_path
         report = analyze.review_game(
             game["pgn"], depth=depth, engine_path=engine_path or None,
             progress=lambda done, total: job.update(done=done, total=total),
@@ -239,7 +255,7 @@ def _analyse(body):
                 raise RuntimeError("An analysis is already running. Wait for it to finish.")
         job_id = uuid.uuid4().hex
         depth = int(body.get("depth") or _settings()["depth"])
-        depth = max(6, min(analyze.MAX_DEPTH, depth))
+        depth = max(6, min(labels.MAX_DEPTH, depth))
         JOBS[job_id] = {"status": "running", "done": 0, "total": 0, "gameId": game_id,
                         "depth": depth, "error": None}
         ACTIVE["job"] = job_id
@@ -321,8 +337,8 @@ class Handler(BaseHTTPRequestHandler):
                     "games": store.list_games(limit=200),
                     "engine": _engine_info(),
                     "pieceSets": sorted(piece_sets()),
-                    "classOrder": analyze.CLASS_ORDER,
-                    "classLabel": analyze.CLASS_LABEL,
+                    "classOrder": labels.CLASS_ORDER,
+                    "classLabel": labels.CLASS_LABEL,
                     "version": version.__version__,
                     "syncSeq": AUTOSYNC["seq"],
                 })
@@ -338,6 +354,8 @@ class Handler(BaseHTTPRequestHandler):
                 if game.get("analysis"):
                     # Reviews saved before engine lines recorded their squares still
                     # work: the arrows are recovered from the PGN on load.
+                    import analyze
+
                     analyze.backfill_line_squares(game["analysis"], game.get("pgn") or "")
                 game.update(_game_moves(game.get("pgn")))
                 return self._json(200, game)
@@ -351,6 +369,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "Bad ply."})
                 analysis = game.get("analysis") or {}
                 if analysis:
+                    import analyze
+
                     analyze.backfill_line_squares(analysis, game.get("pgn") or "")
                 entries = analysis.get("moves") or []
                 if not 1 <= ply <= len(entries):
@@ -358,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
                 line = ((entries[ply - 1].get("coach") or {}).get("notes") or {}).get("line") or []
                 if not line:
                     return self._json(404, {"error": "No engine line here."})
+                import chess
+
                 played = _game_moves(game.get("pgn"))
                 positions = [played["startFen"]] + [m["fen"] for m in played["moves"]]
                 if ply - 1 >= len(positions):
@@ -400,8 +422,8 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             store.set_setting("player." + key, "")
                 if "depth" in body:
-                    store.set_setting("depth", max(6, min(analyze.MAX_DEPTH,
-                                                            int(body["depth"] or DEFAULT_DEPTH))))
+                    store.set_setting("depth", max(6, min(labels.MAX_DEPTH,
+                                                          int(body["depth"] or DEFAULT_DEPTH))))
                 if "theme" in body:
                     store.set_setting("theme", "dark" if body.get("theme") == "dark" else "light")
                 if "boardTheme" in body and body.get("boardTheme") in BOARD_THEMES:
@@ -435,13 +457,14 @@ class Handler(BaseHTTPRequestHandler):
                 if LAST_PING["t"] is None:
                     print("[chessreview] UI connected")
                 LAST_PING["t"] = time.time()
+                timing.mark("ui ping")
                 return self._json(200, {"ok": True, "syncSeq": AUTOSYNC["seq"],
                                        "newGames": AUTOSYNC["added"]})
             if path == "/api/quit":
                 LAST_PING["t"] = 0
                 return self._json(200, {"ok": True})
             return self._json(404, {"error": "Unknown endpoint."})
-        except sync.SyncError as exc:
+        except SyncError as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

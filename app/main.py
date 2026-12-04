@@ -17,7 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import update  # noqa: E402 - after the path fix so it imports from the bundle
+import timing  # noqa: E402 - after the path fix so it imports from the bundle
+import update  # noqa: E402
 
 FROZEN = bool(getattr(sys, "_MEIPASS", None))
 
@@ -57,12 +58,28 @@ def find_edge():
     return None
 
 
+def prewarm_window():
+    """Load the .NET/WebView2 side while the server is still starting.
+
+    Importing pythonnet and the WinForms backend is a few hundred milliseconds of
+    assembly loading that used to happen after the server was ready, in front of
+    an empty screen. Started in a thread at the top of main() it overlaps with
+    store init and the shortcut check instead. Failures are left for the real
+    import to report, so a broken runtime still falls back to the Edge window.
+    """
+    try:
+        import webview.platforms.winforms  # noqa: F401 - importing is the point
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def launch_app_window(url):
     """Open the UI in its own WebView2 window.
 
     Blocks until the window is closed. Returns False when pywebview or the
     WebView2 runtime is unavailable, so the caller can fall back to Edge.
     """
+    timing.mark("window: webview import")
     try:
         import webview
     except Exception:  # noqa: BLE001
@@ -86,6 +103,7 @@ def launch_app_window(url):
             window.destroy()
 
         threading.Thread(target=watch_quit, daemon=True).start()
+        timing.mark("window: created")
         webview.start()
     except Exception:  # noqa: BLE001
         traceback.print_exc()
@@ -158,6 +176,16 @@ def _start_menu_shortcut():
         return
     exe = os.path.abspath(sys.executable)
     lnk = os.path.join(programs, "ChessReview.lnk")
+    marker = os.path.join(_data_dir(), "shortcut.txt")
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            done = fh.read().strip()
+    except OSError:
+        done = ""
+    if done == exe and os.path.isfile(lnk):
+        # Already pointing at this exe; a PowerShell launch per start is just
+        # wasted work in the middle of startup. Rewritten when the exe moves.
+        return
     quote = lambda p: p.replace("'", "''")  # noqa: E731 - PowerShell literals
     script = (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
@@ -173,6 +201,8 @@ def _start_menu_shortcut():
              "-Command", script],
             capture_output=True, timeout=25, creationflags=0x08000000,
         )
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write(exe)
         print("[chessreview] start menu shortcut:", lnk)
     except Exception:  # noqa: BLE001 - a missing shortcut must not stop the app
         traceback.print_exc()
@@ -202,22 +232,30 @@ def _arg_value(argv, flag, default=None):
 def main(argv):
     force_console = "--console" in argv
     setup_logging(force_console)
+    # Printed after logging exists (a windowed build has no stdout), but measured
+    # from the launcher's clock, so this line shows the one-file unpack cost.
+    timing.mark("python started")
     headless = "--no-window" in argv
     try:
         port = int(_arg_value(argv, "--port", 0))
     except (TypeError, ValueError):
         port = 0
 
+    if not headless:
+        threading.Thread(target=prewarm_window, daemon=True).start()
+
     import server
     import store
 
     server.set_asset_dir(asset_dir())
     store.init()
+    timing.mark("store ready")
 
     httpd = server.serve(port=port)
     port = httpd.server_address[1]
     url = "http://127.0.0.1:%d/" % port
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    timing.mark("listening")
     print("[chessreview] listening on", url)
 
     threading.Thread(target=_auto_update, daemon=True).start()

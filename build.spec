@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec: one self-contained ChessReview.exe."""
+import lzma
 import os
+import shutil
 
 from PyInstaller.utils.hooks import collect_data_files
 
@@ -17,12 +19,23 @@ engine_bins = [
 datas = [
     (os.path.join(APP, "assets"), "assets"),
 ]
+# The engine travels xz-compressed. A one-file build writes every bundled file
+# into a temp folder before Python starts, so shipping 99 MB of Stockfish raw
+# cost ~1.2 s of every single launch. engine_find.ensure_engine() decompresses
+# this once, on the first review. The archive is reused until the binary changes.
+engine_xz = os.path.join(ENGINE_DIR, "stockfish.xz")
+if engine_bins:
+    newest = max(os.path.getmtime(b) for b in engine_bins)
+    if not os.path.isfile(engine_xz) or os.path.getmtime(engine_xz) < newest:
+        part = engine_xz + ".part"
+        with open(engine_bins[0], "rb") as src, lzma.open(part, "wb", preset=6) as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+        os.replace(part, engine_xz)
+    datas.append((engine_xz, "engine"))
 # The UI opens in a WebView2 window (pywebview over pythonnet), so the .NET
 # runtime shim and WebView2 interop assemblies have to travel with the exe.
 datas += collect_data_files("pythonnet")
 datas += collect_data_files("webview", subdir="lib")
-for binary in engine_bins:
-    datas.append((binary, "engine"))
 
 a = Analysis(
     [os.path.join(APP, "main.py")],

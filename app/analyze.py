@@ -23,7 +23,6 @@ import math
 import os
 import queue
 import subprocess
-import sys
 import threading
 
 import chess
@@ -33,6 +32,8 @@ import chess.pgn
 import coach as coach_mod
 import openings
 from chessmath import PIECE_VALUE, exchange_value, material, material_from, sacrifice_amount
+from engine_find import find_engine
+from labels import CLASS_LABEL, CLASS_ORDER, MAX_DEPTH
 
 # This build has no console of its own, and Windows gives every console subprocess
 # a console window: without this flag each engine in the pool flashes up a black
@@ -43,10 +44,6 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt"
 # engine are not shown as if they were current.
 ANALYZER_VERSION = 6
 
-# Stockfish's own limit is depth 245, but past roughly 30 the search is deep
-# enough that extra plies buy nothing a human review can use while the time per
-# position keeps doubling. 30 is the deepest level the app offers.
-MAX_DEPTH = 30
 DEEP_DEPTH = 24  # from here the pool widens and the verify pass stops paying off
 # Pure depth stops being usable past 26 (a 57-move game took 84s at 26 and would
 # take minutes at 28+), so the top level asks for depth 30 and stops each
@@ -56,15 +53,6 @@ DEEP_DEPTH = 24  # from here the pool widens and the verify pass stops paying of
 NODE_BUDGET = {30: 6_000_000}
 
 MATE_CP = 10000
-CLASS_ORDER = [
-    "brilliant", "great", "best", "excellent", "good", "book",
-    "inaccuracy", "mistake", "miss", "blunder",
-]
-CLASS_LABEL = {
-    "brilliant": "Brilliant", "great": "Great", "best": "Best", "excellent": "Excellent",
-    "good": "Good", "book": "Book", "inaccuracy": "Inaccuracy", "mistake": "Mistake",
-    "miss": "Miss", "blunder": "Blunder", "forced": "Forced",
-}
 
 # Chess.com's Classification V2 expected-points bands. A band is only entered if
 # the move also moves real centipawns: the EP curve is far more sensitive near
@@ -78,35 +66,6 @@ MISTAKE_CP = 70
 
 
 # ---------------------------------------------------------------- engine
-
-def find_engine(explicit=None):
-    candidates = []
-    if explicit:
-        candidates.append(explicit)
-    env = os.environ.get("CHESSREVIEW_ENGINE")
-    if env:
-        candidates.append(env)
-    here = os.path.dirname(os.path.abspath(__file__))
-    root = os.path.dirname(here)
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        eng_dir = os.path.join(meipass, "engine")
-        candidates.append(os.path.join(eng_dir, "stockfish.exe"))
-        if os.path.isdir(eng_dir):
-            for name in sorted(os.listdir(eng_dir)):
-                if name.lower().endswith(".exe"):
-                    candidates.append(os.path.join(eng_dir, name))
-    for folder in (os.path.join(root, "vendor", "stockfish"), os.path.join(here, "engine")):
-        if os.path.isdir(folder):
-            for name in sorted(os.listdir(folder)):
-                if name.lower().endswith(".exe"):
-                    candidates.append(os.path.join(folder, name))
-    candidates += ["stockfish", "stockfish.exe"]
-    for c in candidates:
-        if c in ("stockfish", "stockfish.exe") or os.path.exists(c):
-            return c
-    return None
-
 
 class Engine:
     def __init__(self, path, threads=None, hash_mb=64):

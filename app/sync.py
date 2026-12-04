@@ -10,11 +10,9 @@ import urllib.request
 import chess
 import chess.pgn
 
+from errors import SyncError  # noqa: F401 - re-exported for existing callers
+
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-
-class SyncError(Exception):
-    pass
 
 
 def _get(url, accept=None, timeout=45, retries=3):
