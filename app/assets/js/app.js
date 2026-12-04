@@ -1279,6 +1279,18 @@ async function showOpenGame(id) {
   });
   await refreshGames();
   await selectGame(id);
+  // The sidebar is the newest 200 games, so a review started from an older
+  // chess.com game would sit on the board with no row beside it. Put the
+  // loaded game in the list too, in the shape renderGames expects.
+  if (state.game && state.game.id === id && !state.games.some((g) => g.id === id)) {
+    const acc = (state.game.analysis && state.game.analysis.accuracy) || {};
+    state.games.unshift(Object.assign({}, state.game, {
+      analyzed: state.game.analysis ? 1 : 0,
+      acc_white: typeof acc.white === 'number' ? acc.white : null,
+      acc_black: typeof acc.black === 'number' ? acc.black : null,
+    }));
+    renderGames();
+  }
   // selectGame reports its own failure; only claim success when it loaded.
   const loaded = !!(state.game && state.game.id === id);
   if (loaded) toast('Game ready to review', 'ok');

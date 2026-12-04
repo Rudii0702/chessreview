@@ -121,11 +121,11 @@ def upsert_games(games):
     return added
 
 
-def list_games(site=None, limit=100, query=None, pinned=None):
+def list_games(site=None, limit=100, query=None):
     init()
     conn = connect()
     try:
-        select = (
+        sql = (
             "SELECT g.id, g.site, g.url, g.white, g.black, g.white_elo, g.black_elo, g.result,"
             " g.time_class, g.time_control, g.played_at, g.eco, g.opening, g.user_color,"
             " (a.game_id IS NOT NULL) AS analyzed,"
@@ -134,7 +134,6 @@ def list_games(site=None, limit=100, query=None, pinned=None):
             " json_extract(COALESCE(a.payload,'{}'), '$.accuracy.black') AS acc_black"
             " FROM games g LEFT JOIN analyses a ON a.game_id = g.id"
         )
-        sql = select
         where, args = [], []
         if site:
             where.append("g.site = ?")
@@ -148,12 +147,6 @@ def list_games(site=None, limit=100, query=None, pinned=None):
         sql += " ORDER BY g.played_at DESC LIMIT ?"
         args.append(int(limit))
         rows = [dict(r) for r in conn.execute(sql, args)]
-        if pinned and not any(r["id"] == pinned for r in rows):
-            # A game opened from a chess.com link can be older than the newest
-            # `limit`, yet it is the one on the board: without this it would
-            # be missing from the sidebar with nothing highlighted.
-            rows[:0] = [dict(r) for r in
-                        conn.execute(select + " WHERE g.id = ?", (pinned,))]
 
         for r in rows:
             # A review from an older classifier is treated as missing, so the
