@@ -391,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {
                     "settings": _settings(),
                     "players": store.get_players(),
-                    "games": store.list_games(limit=200),
+                    "games": store.list_games(limit=200, pinned=opened["id"]),
                     "engine": _engine_info(),
                     "pieceSets": sorted(piece_sets()),
                     "classOrder": labels.CLASS_ORDER,
