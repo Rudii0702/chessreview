@@ -13,6 +13,11 @@ traffic is fetching your public games from chess.com and lichess.
 Grab `ChessReview.exe` from the [latest release](../../releases/latest) and run it.
 No Python, no installer. Windows 10/11 with WebView2 (already present on Windows 11).
 
+The exe is not code-signed, so the first launch shows Windows' "Windows
+protected your PC" box. Click **More info**, then **Run anyway** &mdash; that is
+SmartScreen being careful about a small unsigned app, not a warning about this
+one, and the file comes straight from the releases here.
+
 ## Updates
 
 The app checks this repository's releases shortly after it starts. If there is a
@@ -43,8 +48,10 @@ through again.
 
 If ChessReview is already running, the game is handed to that window; otherwise
 the app starts and shows it. The link is registered per user under HKCU (no
-administrator rights) and is removed again when the setting is turned off. Only
-standard chess games can be reviewed, and the game has to be finished.
+administrator rights) and is removed again when the setting is turned off. If
+you delete the app, turn that setting off first, or the `chessreview:` link
+stays registered and opens nothing. Only standard chess games can be reviewed,
+and the game has to be finished.
 
 ## Run from source
 
