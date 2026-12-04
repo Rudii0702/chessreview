@@ -26,6 +26,7 @@ const state = {
   ply: 0, flipped: false, site: 'all', query: '',
   showBest: false, showDetail: false, step: null, lineFens: null,
   pieceEls: new Map(), sqEls: {}, busy: false, syncSeq: null, openSeq: null, pendingOpen: null,
+  opening: null,
 };
 
 // ------------------------------------------------------------------ api
@@ -979,6 +980,7 @@ async function refreshGames() {
   try {
     const boot = await api('/api/bootstrap');
     state.games = boot.games;
+    ensureGameListed();
     renderGames();
   } catch (e) { /* ignore */ }
 }
@@ -1266,6 +1268,23 @@ function startPing() {
   setInterval(ping, 2000);
 }
 
+// The sidebar is the newest 200 games, so a review started from an older
+// chess.com game would sit on the board with no row beside it. Keep whichever
+// game is on the board in the list, in the shape renderGames reads, and mark
+// the row so the next refresh replaces it instead of piling rows up.
+function ensureGameListed() {
+  state.games = state.games.filter((g) => !g.extra);
+  const game = state.game;
+  if (!game || state.games.some((g) => g.id === game.id)) return;
+  const acc = (game.analysis && game.analysis.accuracy) || {};
+  state.games.unshift(Object.assign({}, game, {
+    extra: true,
+    analyzed: game.analysis ? 1 : 0,
+    acc_white: typeof acc.white === 'number' ? acc.white : null,
+    acc_black: typeof acc.black === 'number' ? acc.black : null,
+  }));
+}
+
 // Show a game handed over from chess.com. The one thing that should change
 // what is on screen, so show every site and drop any filter before selecting
 // it. Both startup and the heartbeat use this path.
@@ -1279,18 +1298,8 @@ async function showOpenGame(id) {
   });
   await refreshGames();
   await selectGame(id);
-  // The sidebar is the newest 200 games, so a review started from an older
-  // chess.com game would sit on the board with no row beside it. Put the
-  // loaded game in the list too, in the shape renderGames expects.
-  if (state.game && state.game.id === id && !state.games.some((g) => g.id === id)) {
-    const acc = (state.game.analysis && state.game.analysis.accuracy) || {};
-    state.games.unshift(Object.assign({}, state.game, {
-      analyzed: state.game.analysis ? 1 : 0,
-      acc_white: typeof acc.white === 'number' ? acc.white : null,
-      acc_black: typeof acc.black === 'number' ? acc.black : null,
-    }));
-    renderGames();
-  }
+  ensureGameListed();
+  renderGames();
   // selectGame reports its own failure; only claim success when it loaded.
   const loaded = !!(state.game && state.game.id === id);
   if (loaded) toast('Game ready to review', 'ok');
@@ -1298,6 +1307,7 @@ async function showOpenGame(id) {
 }
 
 async function openExternalGame(id) {
+  if (state.opening === id) return;  // startup and the heartbeat can both deliver it
   if (state.busy) {
     // Switching mid-review would put the running job's progress on the new
     // board. Queue it; the click is not lost and the review still finishes.
@@ -1305,7 +1315,12 @@ async function openExternalGame(id) {
     toast('A review is running \u2014 opening the new game when it finishes');
     return;
   }
-  await showOpenGame(id);
+  state.opening = id;
+  try {
+    await showOpenGame(id);
+  } finally {
+    state.opening = null;
+  }
 }
 
 // The server syncs in the background. When it finds something new, put it in the
@@ -1334,7 +1349,7 @@ async function init() {
     $('#depthSelect').value = String(boot.settings.depth || 18);
     renderGames();
     if (boot.openError && !boot.openGame) toast(boot.openError);
-    if (boot.openGame) await showOpenGame(boot.openGame);
+    if (boot.openGame) await openExternalGame(boot.openGame);
     else if (state.games.length) await selectGame(state.games[0].id);
     else if (!boot.settings.chesscom && !boot.settings.lichess) {
       openSettings();
