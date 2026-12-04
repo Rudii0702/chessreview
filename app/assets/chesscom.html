@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChessReview setup</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 44px 20px 60px;
+    background: #ecebe8; color: #262421;
+    font: 15px/1.55 "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  .brand { font-size: 19px; margin: 0 0 6px; }
+  .brand b { color: #6fa03e; }
+  h1 { font-size: 29px; line-height: 1.2; margin: 0 0 10px; }
+  .lead { color: #6f6c67; margin: 0 0 26px; }
+  .card {
+    background: #fff; border: 1px solid #e3e2de; border-radius: 10px;
+    padding: 22px 24px; margin: 0 0 16px;
+    box-shadow: 0 1px 2px rgba(38,36,33,.05), 0 2px 8px rgba(38,36,33,.04);
+  }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 0 0 20px; padding-left: 4px; }
+  li:last-child { margin-bottom: 0; }
+  li strong { display: block; margin-bottom: 3px; }
+  .muted { color: #6f6c67; }
+  .small { font-size: 13px; }
+  .btn {
+    display: inline-block; margin-top: 8px; padding: 9px 15px;
+    background: #81b64c; color: #fff; border-radius: 7px;
+    text-decoration: none; font-weight: 700;
+  }
+  .btn:hover { background: #6fa03e; }
+  .btn.alt { background: #312e2b; }
+  .btn.alt:hover { background: #45413c; }
+  code { background: #f2f1ee; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  #pageUrl, #scriptUrl { display: inline-block; max-width: 100%; word-break: break-all; vertical-align: middle; }
+  .note { border-left: 3px solid #81b64c; padding: 2px 0 2px 13px; margin: 18px 0 0; color: #4c4a46; }
+</style>
+</head>
+<body>
+<main>
+  <p class="brand">&#9822; Chess<b>Review</b></p>
+  <h1>Review chess.com games in one click</h1>
+  <p class="lead">A one-time setup, a couple of minutes. After this, every finished chess.com game
+    gets an <strong>Open in ChessReview</strong> button.</p>
+
+  <div class="card">
+    <ol>
+      <li>
+        <strong>Switch the link on in ChessReview</strong>
+        <span class="muted">Open <em>Accounts &amp; settings</em>, make sure your chess.com
+          username is filled in, and tick <em>Open chess.com games in ChessReview</em>.
+          Leave it on this dialog &mdash; you will click <em>Save</em> at the end.</span>
+      </li>
+      <li>
+        <strong>Add Tampermonkey to this browser</strong>
+        <span class="muted">Tampermonkey is a free, widely used extension that runs small page
+          scripts like this one.</span><br>
+        <a class="btn alt" href="https://www.tampermonkey.net/" target="_blank" rel="noopener">
+          Get Tampermonkey</a>
+        <div class="muted small" style="margin-top:7px">Already have it? Skip to step 3.</div>
+        <div class="muted small" style="margin-top:7px">In Chrome, Edge or Brave, one more switch
+          is needed: open <code>chrome://extensions</code> (<code>edge://extensions</code> in
+          Edge, same page in Brave), click <em>Details</em> on Tampermonkey and turn on
+          <em>Allow User Scripts</em>. On Chrome versions before 138, turn on
+          <em>Developer mode</em> on that page instead. Without one of these, Tampermonkey
+          installs scripts but never runs them. Firefox needs nothing extra.</div>
+      </li>
+      <li>
+        <strong>Install the ChessReview button</strong>
+        <span class="muted">Tampermonkey opens its install screen. Choose <em>Install</em>.</span><br>
+        <a class="btn" href="/chessreview.user.js" id="install">Install the button</a>
+        <div class="muted small" style="margin-top:10px">No install screen? Copy this address,
+          open Tampermonkey's dashboard, open <em>Utilities</em>, paste it into the URL box
+          there and install.</div>
+        <code id="scriptUrl" class="small"></code>
+        <button class="btn alt" type="button" id="copyScript" style="margin-left:8px">Copy address</button>
+      </li>
+      <li>
+        <strong>Save in ChessReview</strong>
+        <span class="muted">Switch back to the ChessReview window, tick the box if it is still
+          empty, then click <em>Save</em>. Wait for &ldquo;chess.com link is on&rdquo; &mdash; until then the
+          button has nothing to open.</span>
+      </li>
+      <li>
+        <strong>Reload chess.com</strong>
+        <span class="muted">Now open chess.com in this browser and press <em>F5</em>, or close
+          and reopen the tab. The button is added when the page loads, so a tab that was
+          already open will not show it yet.</span>
+      </li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <strong>Opened in the wrong browser?</strong>
+    <p class="muted small" style="margin:6px 0 10px">This page opens in your default
+      browser. If you play chess.com in a different one, copy this page's address, paste
+      it there, and do steps 2 to 5 in that browser. The address is served by ChessReview
+      and only works while the app is open &mdash; after a restart, reopen
+      <em>Set up the chess.com button</em> instead of using an old link.</p>
+    <code id="pageUrl" class="small"></code>
+    <button class="btn alt" type="button" id="copyPage" style="margin-left:8px">Copy address</button>
+  </div>
+
+  <div class="card">
+    <strong>Using it</strong>
+    <p class="muted" style="margin:6px 0 0">Open any finished game on chess.com and click
+      <strong>Open in ChessReview</strong> next to the <strong>Game Review</strong> button.
+      On pages without that panel the same button floats in the bottom-right corner. The first
+      time, your browser asks whether to open ChessReview &mdash; choose <em>Open</em> (or
+      <em>Always allow</em>). The game appears in the app, ready to review.</p>
+    <p class="note small">If the button never appears, the <em>Allow User Scripts</em> switch
+      from step 2 is usually the reason, or the chess.com tab has not been reloaded. If it
+      appears but does nothing, the link is still switched off in ChessReview's settings, or
+      this browser has not been told to allow <code>chessreview:</code> links yet.</p>
+  </div>
+</main>
+<script>
+  (function () {
+    var pageUrl = location.href;
+    var scriptUrl = location.origin + '/chessreview.user.js';
+    document.getElementById('pageUrl').textContent = pageUrl;
+    document.getElementById('scriptUrl').textContent = scriptUrl;
+
+    function copy(text, button, code) {
+      function selectIt() {
+        var range = document.createRange();
+        range.selectNodeContents(code);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        button.textContent = 'Press Ctrl+C';
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          button.textContent = 'Copied';
+        }, selectIt);
+      } else {
+        selectIt();
+      }
+    }
+
+    document.getElementById('copyPage').addEventListener('click', function () {
+      copy(pageUrl, this, document.getElementById('pageUrl'));
+    });
+    document.getElementById('copyScript').addEventListener('click', function () {
+      copy(scriptUrl, this, document.getElementById('scriptUrl'));
+    });
+  })();
+</script>
+</body>
+</html>

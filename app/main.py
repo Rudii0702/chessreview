@@ -17,7 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import timing  # noqa: E402 - after the path fix so it imports from the bundle
+import protocol  # noqa: E402 - after the path fix so it imports from the bundle
+import timing  # noqa: E402
 import update  # noqa: E402
 
 FROZEN = bool(getattr(sys, "_MEIPASS", None))
@@ -193,6 +194,15 @@ def _start_menu_shortcut():
         traceback.print_exc()
 
 
+def _background_setup():
+    """Start-menu shortcut and the chess.com link, away from startup."""
+    _start_menu_shortcut()
+    try:
+        print("[chessreview] chess.com link:", protocol.apply())
+    except Exception:  # noqa: BLE001 - a broken link must not stop the app
+        traceback.print_exc()
+
+
 def _auto_update():
     """Check for a newer release and fetch it quietly in the background."""
     time.sleep(6)  # let the window and the game list load first
@@ -226,6 +236,13 @@ def main(argv):
     except (TypeError, ValueError):
         port = 0
 
+    link = protocol.link_from_argv(argv)
+    if link and protocol.handoff(link):
+        # Another ChessReview is already open and accepted this game. Starting a
+        # second server and window behind it would be wrong.
+        print("[chessreview] handed the game to the running window")
+        return
+
     import server
     import store
 
@@ -239,9 +256,12 @@ def main(argv):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     timing.mark("listening")
     print("[chessreview] listening on", url)
+    protocol.write_running(port)
 
     threading.Thread(target=_auto_update, daemon=True).start()
-    threading.Thread(target=_start_menu_shortcut, daemon=True).start()
+    threading.Thread(target=_background_setup, daemon=True).start()
+    if link:
+        server.start_open(link)
     # Pull games in on launch, then keep watching for games finished while the
     # app is open so they can be reviewed straight away.
     server.start_autosync()
@@ -275,6 +295,7 @@ def main(argv):
         server.watch(grace=25.0)
 
     server.stop_jobs()
+    protocol.clear_running()
     httpd.shutdown()  # background sync is a daemon thread and ends with the process
     # A downloaded update swaps itself in once this process is gone, so the next
     # launch is already the new version.

@@ -715,6 +715,15 @@ select:disabled { opacity: .55; }
 .field input:focus, .field select:focus { border-color: var(--green); }
 .field em { font-style: normal; }
 
+.field.check { gap: 6px; }
+.check-row { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+.check-row input[type="checkbox"] {
+  width: 15px; height: 15px; margin: 0; padding: 0;
+  accent-color: var(--green); border: 0; background: none;
+}
+.check-row input[type="checkbox"]:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.setup-link { align-self: flex-start; margin-top: -4px; }
+
 /* ---------------------------------------------------------------- narrow windows */
 
 @media (max-width: 1180px) {

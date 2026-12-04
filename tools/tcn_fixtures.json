@@ -1,0 +1,80 @@
+{
+  "note": "TCN strings from chess.com's game callback, checked against the monthly archive PGN.",
+  "games": [
+    {
+      "name": "Hikaru v petrgnojek (live)",
+      "kind": "live",
+      "id": "188463846084",
+      "url": "https://www.chess.com/game/live/188463846084",
+      "tcn": "kA2UlB92bsZRmC5Zfm0KBJWGoEZIpF2VEMV2FN1LMT!TNU3Uh?2?dk70cuXPec6Zjr?2mvTEvEZEnvEZko81gm4?dg0TuM2VMV?VclVxgfTFvD12DLFVlkxpovULCL2TiqVNvNpNrzGzqzNLfaIXaWZ6W46Z45XIzIPI5XLvsCT0klZLmwLCwC0ZX5vDluDF5!Fx!wxwCwYQuCZYJQYQwLQPCJPGLRGzRC",
+      "plies": 113,
+      "uci_sha256": "8b3a559be6a3156de84cba78f488f46e1b048e1c4898bc002233345601e7a801",
+      "headers": {
+        "Event": "Live Chess",
+        "Site": "Chess.com",
+        "Date": "2026.12.01",
+        "White": "Hikaru",
+        "Black": "petrgnojek",
+        "Result": "1-0",
+        "ECO": "A40",
+        "WhiteElo": 3440,
+        "BlackElo": 2730,
+        "TimeControl": "300",
+        "EndTime": "16:08:17 GMT+0000",
+        "Termination": "Hikaru won by resignation",
+        "SetUp": "1",
+        "FEN": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+      }
+    },
+    {
+      "name": "mishanick v Hikaru (live, promotion)",
+      "kind": "live",
+      "id": "188469530852",
+      "url": "https://www.chess.com/game/live/188469530852",
+      "tcn": "lBZJkA0Sbs!TcM90mu8!dk5ZAJSJft98gvYQeg3VMDZ9px9SDp0RvKWOnDQIknIBuB7PadSBghPWpgBQnwRIK1!1tU19U8T8sJIgfg6Swq91Ju1!DLS1dZ8TZtTCud48gf1ALTCTfT2Ttw!1duXHhpWYuEVNEV1SphSZVL8ehpQ0LFeCjrAmqjYRjkCFkm0LmtLwt3ZQ3kQPiywCphRdkdCnhgndyGPGgfFzfmzrmlNFlcrwclGzlkOGklGylkwoktyqtConCtqitCi~CtastCsA",
+      "plies": 140,
+      "uci_sha256": "bcb652588ae931d56091559f2743ac8996c881b2ac1312f029740e9dc6a13f38",
+      "headers": {
+        "Event": "Live Chess",
+        "Site": "Chess.com",
+        "Date": "2026.12.01",
+        "White": "mishanick",
+        "Black": "Hikaru",
+        "Result": "0-1",
+        "ECO": "D53",
+        "WhiteElo": 3247,
+        "BlackElo": 3456,
+        "TimeControl": "300",
+        "EndTime": "17:22:18 GMT+0000",
+        "Termination": "Hikaru won by checkmate",
+        "SetUp": "1",
+        "FEN": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+      }
+    },
+    {
+      "name": "erik v crkanoff (daily, castling)",
+      "kind": "daily",
+      "id": "1034198172",
+      "url": "https://www.chess.com/game/daily/1034198172",
+      "tcn": "mC0Kgv5Qbs!Tow9zfo8?ltZRpx6SvMSZeg3VMvZScu98vFQ0nDzsjsYQDLSZabXPwERJEMVMuMT3dN3MNM1TMN89FU98U070CJ0RJQZQoQRQsAQybjyqfbqIgoKCbeIBjrCuNm8Kef48ksBFrH!3HK8KfvFMop3!tBKCBJ!1mtC8tmMNpoNMof8Kfe10ed0RdkKLvuLKuKMKktKmtm2MmvRKvEWOxFMFEFTLFwPHAHOHJRKRwDRIDLIALCAsCuHzumsj",
+      "plies": 130,
+      "uci_sha256": "1f7ce391df649a48c5b2196287cab37c5f339e6a331f7b883eb7594a051324b5",
+      "headers": {
+        "Event": "Let\\'s Play!",
+        "Site": "Chess.com",
+        "Date": "2026.09.24",
+        "White": "erik",
+        "Black": "crkanoff",
+        "Result": "0-1",
+        "ECO": "C47",
+        "WhiteElo": 1493,
+        "BlackElo": 1489,
+        "TimeControl": "1/604800",
+        "EndDate": "2026.11.01",
+        "Termination": "crkanoff won by resignation",
+        "SetUp": "1",
+        "FEN": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+      }
+    }
+  ]
+}

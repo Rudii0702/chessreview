@@ -19,6 +19,33 @@ The app checks this repository's releases shortly after it starts. If there is a
 newer version it downloads it quietly, and installs it when you next close the app —
 the next launch is the new version. Nothing to click, nothing to reinstall.
 
+## Open chess.com games from chess.com
+
+ChessReview can put an **Open in ChessReview** button on chess.com game pages,
+so a finished game opens in the app ready to review instead of being clicked
+through again.
+
+1. Open **Accounts & settings**, fill in your chess.com username, and tick
+   **Open chess.com games in ChessReview**.
+2. With that dialog still open, click **Set up the chess.com button**. The page
+   it opens walks through the one-time browser setup: install the free
+   Tampermonkey extension, then the button script. In Chrome, Edge and Brave,
+   turn on **Allow User Scripts** for Tampermonkey on its details page
+   (`chrome://extensions`); without it the script installs but never runs.
+   Firefox needs nothing extra.
+3. Back in ChessReview, click **Save**. The app confirms with "chess.com link is
+   on"; until then the button has nothing to open.
+4. Reload chess.com, open a finished game and click **Open in ChessReview** next
+   to the **Game Review** button (on pages without that panel, the button floats
+   in the bottom-right corner). The browser asks once whether to open
+   ChessReview &mdash; choose Open. Setup is per browser, so repeat steps 2&ndash;4
+   in the browser you actually play in.
+
+If ChessReview is already running, the game is handed to that window; otherwise
+the app starts and shows it. The link is registered per user under HKCU (no
+administrator rights) and is removed again when the setting is turned off. Only
+standard chess games can be reviewed, and the game has to be finished.
+
 ## Run from source
 
 ```bash

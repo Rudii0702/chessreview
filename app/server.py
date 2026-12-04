@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # `analyze` and `sync` pull in chess, the engine client and the opening book, so
 # they are imported inside the handlers that use them instead.
 import labels
+import protocol
 import store
 import timing
 import update
@@ -117,6 +118,7 @@ def _settings():
         "bg": store.get_setting("bg", "default") if store.get_setting(
             "bg", "default") in BACKDROPS else "default",
         "enginePath": store.get_setting("enginePath", "") or "",
+        "chesscomOpen": store.get_setting(protocol.SETTING, "0") == "1",
     }
 
 
@@ -249,6 +251,55 @@ def _run_job(job_id, game_id, depth, engine_path):
         CANCEL["flag"] = False
 
 
+# A game opened from a chessreview: link. The UI sees the sequence number on
+# its next heartbeat and loads the game; an error travels the same way so a
+# bad link says why instead of silently doing nothing.
+OPEN = {"seq": 0, "id": "", "error": ""}
+OPEN_LOCK = threading.Lock()
+
+
+def _bump_open(game_id="", error=""):
+    with OPEN_LOCK:
+        OPEN["seq"] += 1
+        OPEN["id"] = game_id
+        OPEN["error"] = error
+
+
+def _open_state():
+    with OPEN_LOCK:
+        return dict(OPEN)
+
+
+def _open_worker(link):
+    import opener
+
+    # The browser started this hand-off, so the window can come forward while
+    # the game is still being fetched.
+    protocol.focus()
+    try:
+        game = opener.fetch(link, username=_settings().get("chesscom") or "")
+        store.upsert_games([game])
+        _bump_open(game["id"])
+        print("[chessreview] opened from link:", game["id"])
+    except Exception as exc:  # noqa: BLE001 - the UI shows the reason
+        traceback.print_exc()
+        _bump_open("", str(exc) or exc.__class__.__name__)
+        print("[chessreview] link open failed:", exc)
+
+
+def start_open(link):
+    """Queue a game from a link: validate now, fetch in the background."""
+    import opener
+
+    try:
+        opener.parse(link)
+    except Exception as exc:  # noqa: BLE001
+        _bump_open("", str(exc))
+        return False, str(exc)
+    threading.Thread(target=_open_worker, args=(link,), daemon=True).start()
+    return True, ""
+
+
 def _analyse(body):
     game_id = body.get("id")
     if not game_id:
@@ -336,6 +387,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/bootstrap":
                 store.init()
+                opened = _open_state()
                 return self._json(200, {
                     "settings": _settings(),
                     "players": store.get_players(),
@@ -346,6 +398,9 @@ class Handler(BaseHTTPRequestHandler):
                     "classLabel": labels.CLASS_LABEL,
                     "version": version.__version__,
                     "syncSeq": AUTOSYNC["seq"],
+                    "openSeq": opened["seq"],
+                    "openGame": opened["id"],
+                    "openError": opened["error"],
                 })
             if path == "/api/update":
                 return self._json(200, update.check(force="force=1" in self.path))
@@ -439,7 +494,32 @@ class Handler(BaseHTTPRequestHandler):
                     store.set_setting("bg", body["bg"])
                 if "enginePath" in body:
                     store.set_setting("enginePath", (body.get("enginePath") or "").strip())
-                return self._json(200, {"settings": _settings(), "engine": _engine_info()})
+                if "chesscomOpen" in body:
+                    store.set_setting(protocol.SETTING,
+                                      "1" if body.get("chesscomOpen") else "0")
+                result = {"settings": _settings(), "engine": _engine_info()}
+                if "chesscomOpen" in body:
+                    # Turning this on registers the per-user chessreview: link;
+                    # turning it off removes it again. No installer, no admin.
+                    result["link"] = protocol.apply()
+                return self._json(200, result)
+            if path == "/api/open":
+                link = (body.get("url") or "").strip()
+                if not link:
+                    return self._json(400, {"error": "That link was empty."})
+                ok, error = start_open(link)
+                return self._json(200 if ok else 400, {"queued": ok, "error": error})
+            if path == "/api/chesscom/setup":
+                # The app window is not a browser, so the one-time userscript
+                # setup opens where the extension actually lives.
+                url = "http://127.0.0.1:%d/chesscom.html" % self.server.server_address[1]
+                try:
+                    import webbrowser
+
+                    opened = bool(webbrowser.open(url))
+                except Exception:  # noqa: BLE001
+                    opened = False
+                return self._json(200, {"opened": opened, "url": url})
             if path == "/api/sync":
                 site = body.get("site")
                 if site not in ("chesscom", "lichess"):
@@ -463,8 +543,12 @@ class Handler(BaseHTTPRequestHandler):
                     print("[chessreview] UI connected")
                 LAST_PING["t"] = time.time()
                 timing.mark("ui ping")
+                opened = _open_state()
                 return self._json(200, {"ok": True, "syncSeq": AUTOSYNC["seq"],
-                                       "newGames": AUTOSYNC["added"]})
+                                       "newGames": AUTOSYNC["added"],
+                                       "openSeq": opened["seq"],
+                                       "openGame": opened["id"],
+                                       "openError": opened["error"]})
             if path == "/api/quit":
                 LAST_PING["t"] = 0
                 return self._json(200, {"ok": True})

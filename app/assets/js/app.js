@@ -25,7 +25,7 @@ const state = {
   settings: {}, games: [], game: null, moves: [], fens: [], report: null,
   ply: 0, flipped: false, site: 'all', query: '',
   showBest: false, showDetail: false, step: null, lineFens: null,
-  pieceEls: new Map(), sqEls: {}, busy: false, syncSeq: null,
+  pieceEls: new Map(), sqEls: {}, busy: false, syncSeq: null, openSeq: null, pendingOpen: null,
 };
 
 // ------------------------------------------------------------------ api
@@ -905,6 +905,10 @@ async function selectGame(id) {
 
 async function analyze() {
   if (!state.game || state.busy) return;
+  // The job belongs to this game even if the user selects another one while it
+  // runs. Its report must never be shown on a different board.
+  const gameId = state.game.id;
+  const gameName = [state.game.white, state.game.black].filter(Boolean).join(' v ');
   state.busy = true;
   const depth = Number($('#depthSelect').value) || 18;
   const btn = $('#analyzeBtn');
@@ -917,8 +921,15 @@ async function analyze() {
   $('#progressLabel').textContent = 'Starting engine\u2026';
 
   try {
-    const { job } = await api('/api/analyze', { id: state.game.id, depth });
+    const { job } = await api('/api/analyze', { id: gameId, depth });
     const report = await pollJob(job);
+    if (!state.game || state.game.id !== gameId) {
+      // The selection moved on while the engine worked. The server saved the
+      // review under the right game; refresh so its card shows that.
+      await refreshGames();
+      toast('Review for ' + (gameName || 'the game') + ' is ready', 'ok');
+      return;
+    }
     state.report = report;
     state.game.analysis = report;
     renderReport();
@@ -936,6 +947,11 @@ async function analyze() {
     btn.textContent = state.report ? 'Re-analyze' : 'Analyze game';
     $('#depthSelect').disabled = false;
     $('#progressWrap').hidden = true;
+    if (state.pendingOpen) {
+      const next = state.pendingOpen;
+      state.pendingOpen = null;
+      openExternalGame(next);
+    }
   }
 }
 
@@ -1053,6 +1069,7 @@ function fillPieceSets(names) {
 
 function openSettings() {
   $('#setChesscom').value = state.settings.chesscom || '';
+  $('#setChesscomOpen').checked = !!state.settings.chesscomOpen;
   $('#setLichess').value = state.settings.lichess || '';
   $('#setDepth').value = String(state.settings.depth || 18);
   $('#setTheme').value = state.settings.theme === 'dark' ? 'dark' : 'light';
@@ -1094,6 +1111,7 @@ async function saveSettings() {
       pieceSet: $('#setPieces').value,
       bg: $('#setBg').value,
       enginePath: $('#setEngine').value,
+      chesscomOpen: $('#setChesscomOpen').checked,
     });
     state.settings = res.settings;
     applyTheme(res.settings.theme);
@@ -1101,7 +1119,10 @@ async function saveSettings() {
     repaintPieces();
     setEngineChip(res.engine);
     $('#settingsModal').hidden = true;
-    toast('Saved', 'ok');
+    if (res.link && res.link.error) toast(res.link.error);
+    else if (res.link && res.link.enabled && res.link.registered)
+      toast('Saved \u2014 chess.com link is on', 'ok');
+    else toast('Saved', 'ok');
   } catch (err) {
     toast(err.message);
   }
@@ -1196,6 +1217,16 @@ function wire() {
     await paintWalkthrough(mv);
   });
 
+  $('#setupChesscom').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/chesscom/setup', {});
+      if (res.opened) toast('Opened the setup page in your browser', 'ok');
+      else toast('Open this in your browser: ' + res.url);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
   $('#settingsBtn').addEventListener('click', openSettings);
   $('#closeSettings').addEventListener('click', () => { $('#settingsModal').hidden = true; });
   $('#cancelSettings').addEventListener('click', () => { $('#settingsModal').hidden = true; });
@@ -1216,6 +1247,12 @@ function startPing() {
       const res = await fetch('/api/ping', { method: 'POST' });
       if (!res.ok) return;
       const info = await res.json();
+      // A game opened from the chess.com button arrives on this heartbeat.
+      if (typeof info.openSeq === 'number' && info.openSeq !== state.openSeq) {
+        state.openSeq = info.openSeq;
+        if (info.openGame) await openExternalGame(info.openGame);
+        else if (info.openError) toast(info.openError);
+      }
       if (typeof info.syncSeq !== 'number') return;
       if (state.syncSeq === null) { state.syncSeq = info.syncSeq; return; }
       if (info.syncSeq === state.syncSeq) return;
@@ -1224,7 +1261,39 @@ function startPing() {
     } catch (e) { /* server gone; the window is closing anyway */ }
   };
   ping();
-  setInterval(ping, 4000);
+  // Short enough that a game opened from chess.com appears while the click is
+  // still fresh, long enough to stay a trivial local request.
+  setInterval(ping, 2000);
+}
+
+// Show a game handed over from chess.com. The one thing that should change
+// what is on screen, so show every site and drop any filter before selecting
+// it. Both startup and the heartbeat use this path.
+async function showOpenGame(id) {
+  state.site = 'all';
+  state.query = '';
+  const search = $('#search');
+  if (search) search.value = '';
+  document.querySelectorAll('#siteTabs .tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.site === 'all');
+  });
+  await refreshGames();
+  await selectGame(id);
+  // selectGame reports its own failure; only claim success when it loaded.
+  const loaded = !!(state.game && state.game.id === id);
+  if (loaded) toast('Game ready to review', 'ok');
+  return loaded;
+}
+
+async function openExternalGame(id) {
+  if (state.busy) {
+    // Switching mid-review would put the running job's progress on the new
+    // board. Queue it; the click is not lost and the review still finishes.
+    state.pendingOpen = id;
+    toast('A review is running \u2014 opening the new game when it finishes');
+    return;
+  }
+  await showOpenGame(id);
 }
 
 // The server syncs in the background. When it finds something new, put it in the
@@ -1248,10 +1317,13 @@ async function init() {
     applyLook();
     state.games = boot.games;
     state.syncSeq = typeof boot.syncSeq === 'number' ? boot.syncSeq : 0;
+    state.openSeq = typeof boot.openSeq === 'number' ? boot.openSeq : 0;
     setEngineChip(boot.engine);
     $('#depthSelect').value = String(boot.settings.depth || 18);
     renderGames();
-    if (state.games.length) await selectGame(state.games[0].id);
+    if (boot.openError && !boot.openGame) toast(boot.openError);
+    if (boot.openGame) await showOpenGame(boot.openGame);
+    else if (state.games.length) await selectGame(state.games[0].id);
     else if (!boot.settings.chesscom && !boot.settings.lichess) {
       openSettings();
       toast('Welcome \u2014 add a chess.com or lichess username to pull in your games.');
