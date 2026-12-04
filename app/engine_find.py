@@ -40,7 +40,6 @@ def _candidates(explicit=None):
     env = os.environ.get("CHESSREVIEW_ENGINE")
     if env:
         candidates.append(env)
-    candidates.append(data_engine_path())
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)
     meipass = getattr(sys, "_MEIPASS", None)
@@ -64,6 +63,11 @@ def find_engine(explicit=None):
     for c in _candidates(explicit):
         if c and os.path.isfile(c):
             return c
+    # The unpacked copy only counts for the version that produced it; anything
+    # older is ignored so a caller can never quietly run a stale engine.
+    dest = data_engine_path()
+    if _stamped(dest, _app_version()):
+        return dest
     # Last resort: a stockfish on PATH, for a developer running from source.
     return shutil.which("stockfish") or ""
 
@@ -74,6 +78,12 @@ def engine_status(explicit=None):
     if ready:
         return ready
     return data_engine_path() if payload_path() else ""
+
+
+def _app_version():
+    import version
+
+    return version.__version__
 
 
 def _stamp_path():
@@ -101,10 +111,9 @@ def ensure_engine(explicit=None):
     """
     if explicit and os.path.isfile(explicit):
         return explicit
-    import version
-
+    app_version = _app_version()
     dest = data_engine_path()
-    if _stamped(dest, version.__version__):
+    if _stamped(dest, app_version):
         return dest
     payload = payload_path()
     if not payload:
@@ -124,7 +133,7 @@ def ensure_engine(explicit=None):
                                "set an engine path in Settings to use your own")
         os.replace(part, dest)
         with open(_stamp_path(), "w", encoding="utf-8") as fh:
-            fh.write(version.__version__)
+            fh.write(app_version)
     except BaseException:
         try:
             os.remove(part)

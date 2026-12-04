@@ -946,9 +946,11 @@ async function pollJob(id) {
       const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
       $('#progressFill').style.width = pct + '%';
       $('#analyzeBtn').textContent = j.total ? 'Analyzing ' + pct + '%' : 'Analyzing\u2026';
-      $('#progressLabel').textContent = j.total
+      // The server sends a note while it unpacks the engine on first use, so the
+      // panel says what the wait is instead of looking stuck on "starting".
+      $('#progressLabel').textContent = j.note || (j.total
         ? 'Analyzing position ' + j.done + ' of ' + j.total + ' \u2026'
-        : 'Starting engine\u2026';
+        : 'Starting engine\u2026');
       await sleep(280);
       continue;
     }
