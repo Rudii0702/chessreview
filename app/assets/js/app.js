@@ -1118,26 +1118,34 @@ function setEngineChip(info) {
   chip.title = info.path;
 }
 
+function collectSettings() {
+  return {
+    chesscom: $('#setChesscom').value,
+    lichess: $('#setLichess').value,
+    depth: Number($('#setDepth').value),
+    theme: $('#setTheme').value,
+    boardTheme: $('#setBoard').value,
+    pieceSet: $('#setPieces').value,
+    bg: $('#setBg').value,
+    enginePath: $('#setEngine').value,
+    chesscomOpen: $('#setChesscomOpen').checked,
+  };
+}
+
+function applySavedSettings(res) {
+  state.settings = res.settings;
+  if (res.link) state.settings.chesscomLink = res.link;
+  paintChesscomLink(state.settings.chesscomLink);
+  applyTheme(res.settings.theme);
+  applyLook();
+  repaintPieces();
+  setEngineChip(res.engine);
+}
+
 async function saveSettings() {
   try {
-    const res = await api('/api/settings', {
-      chesscom: $('#setChesscom').value,
-      lichess: $('#setLichess').value,
-      depth: Number($('#setDepth').value),
-      theme: $('#setTheme').value,
-      boardTheme: $('#setBoard').value,
-      pieceSet: $('#setPieces').value,
-      bg: $('#setBg').value,
-      enginePath: $('#setEngine').value,
-      chesscomOpen: $('#setChesscomOpen').checked,
-    });
-    state.settings = res.settings;
-    if (res.link) state.settings.chesscomLink = res.link;
-    paintChesscomLink(state.settings.chesscomLink);
-    applyTheme(res.settings.theme);
-    applyLook();
-    repaintPieces();
-    setEngineChip(res.engine);
+    const res = await api('/api/settings', collectSettings());
+    applySavedSettings(res);
     $('#settingsModal').hidden = true;
     if (res.link && res.link.error) toast(res.link.error);
     else if (res.link && res.link.enabled && res.link.registered)
@@ -1239,20 +1247,20 @@ function wire() {
 
   $('#setupChesscom').addEventListener('click', async () => {
     try {
-      // Clicking setup is the request to make the button work: save the
-      // username and turn the link on before the browser page opens, so a
-      // missed checkbox or Save cannot leave the page with nothing behind it.
-      const saved = await api('/api/settings', {
-        chesscom: $('#setChesscom').value,
-        chesscomOpen: true,
-      });
-      state.settings = saved.settings;
-      state.settings.chesscomLink = saved.link || saved.settings.chesscomLink;
-      $('#setChesscomOpen').checked = true;
-      paintChesscomLink(state.settings.chesscomLink);
+      // Save every field before opening the browser page: clicking setup must
+      // not throw away unsaved theme, board, depth or engine changes. The
+      // link is left to the setup endpoint, the single owner of that switch.
+      const form = collectSettings();
+      delete form.chesscomOpen;
+      const saved = await api('/api/settings', form);
+      applySavedSettings(saved);
       const res = await api('/api/chesscom/setup', {});
-      if (res.link) state.settings.chesscomLink = res.link;
-      paintChesscomLink(state.settings.chesscomLink);
+      state.settings.chesscomOpen = true;
+      $('#setChesscomOpen').checked = true;
+      if (res.link) {
+        state.settings.chesscomLink = res.link;
+        paintChesscomLink(res.link);
+      }
       $('#settingsModal').hidden = true;
       if (res.link && res.link.registered) {
         toast('chess.com link is on \u2014 finish the browser setup', 'ok');

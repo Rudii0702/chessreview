@@ -33,14 +33,15 @@ through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
 
 1. Open **Accounts & settings**, fill in your chess.com username, then click
    **Set up the chess.com button**. This saves your username and turns the
-   Windows `chessreview:` link on in one step. The line under the checkbox shows
-   whether Windows can open ChessReview.
+   Windows `chessreview:` link on in one step. The line under **Set up** shows
+   whether Windows can open ChessReview. Do this in the browser you actually
+   play chess.com in &mdash; the setup page opens in your default browser.
 2. The setup page opens in your browser. Either:
    - **Automatic button (recommended):** install the free Tampermonkey
      extension and the ChessReview script. In Chrome, Edge and Brave, also turn
      on **Allow User Scripts** for Tampermonkey on its details page
-     (`chrome://extensions`); without it the script installs but never runs.
-     Firefox needs nothing extra.
+     (`chrome://extensions`, `edge://extensions` in Edge); without it the script
+     installs but never runs. Firefox needs nothing extra.
    - **No extension:** drag the **Open in ChessReview** bookmark to your
      bookmarks bar, then click it on a finished chess.com game.
 3. Reload chess.com. The button (or the bookmark) opens the game in ChessReview.
@@ -60,8 +61,9 @@ and the game has to be finished.
   Brave open `chrome://extensions`, click **Details** on Tampermonkey and turn
   on **Allow User Scripts** (older Chrome: **Developer mode**). Make sure the
   ChessReview script is enabled in Tampermonkey's dashboard, then reload the
-  chess.com tab. If you would rather not use an extension, use the bookmark on
-  the setup page instead.
+  chess.com tab. Also make sure you set it up in the browser you play in, not
+  just your default browser. If you would rather not use an extension, use the
+  bookmark on the setup page instead.
 - **The button appears but nothing opens.** The Windows link is off or broken.
   Open **Accounts & settings**: the line under **Open chess.com games in
   ChessReview** says whether the link is on. Click **Set up the chess.com
@@ -95,6 +97,8 @@ build works; the release workflow downloads the AVX2 Windows build automatically
 2. Commit, then `git tag v1.1.0 && git push origin v1.1.0`.
 3. GitHub Actions builds the exe and attaches it to the release (about five
    minutes). The workflow refuses to publish if the tag and `version.py` disagree.
+4. If the release has user-facing notes, add `.github/release-notes/vX.Y.Z.md`;
+   the workflow puts it on the release page above the generated changelog.
 
 ## Layout
 

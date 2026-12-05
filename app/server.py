@@ -501,11 +501,14 @@ class Handler(BaseHTTPRequestHandler):
                 if "chesscomOpen" in body:
                     store.set_setting(protocol.SETTING,
                                       "1" if body.get("chesscomOpen") else "0")
-                result = {"settings": _settings(), "engine": _engine_info()}
+                result = {"engine": _engine_info()}
                 if "chesscomOpen" in body:
                     # Turning this on registers the per-user chessreview: link;
                     # turning it off removes it again. No installer, no admin.
                     result["link"] = protocol.apply()
+                # Read this after apply(), so the returned state is the one the
+                # link just moved to rather than the pre-registration state.
+                result["settings"] = _settings()
                 return self._json(200, result)
             if path == "/api/open":
                 link = (body.get("url") or "").strip()

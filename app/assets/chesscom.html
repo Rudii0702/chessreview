@@ -68,6 +68,17 @@
     ChessReview ready to review &mdash; with an automatic button, or with a bookmark if you
     would rather not install an extension.</p>
 
+  <div class="card" style="border-left: 4px solid #81b64c">
+    <strong class="title">Playing chess.com in another browser?</strong>
+    <p class="muted small" style="margin: 7px 0 10px">This page opens in your
+      <strong>default</strong> browser. If you play chess.com in a different one &mdash; Chrome,
+      Edge, Firefox, Brave, Opera or Vivaldi &mdash; copy this address, open it there, and do
+      the setup in that browser. The address only works while ChessReview is open; after a
+      restart, click <em>Set up the chess.com button</em> again instead of using an old link.</p>
+    <code id="pageUrl" class="small"></code>
+    <button class="btn alt" type="button" id="copyPage" style="margin-left: 8px">Copy address</button>
+  </div>
+
   <div class="card">
     <div class="rowline">
       <strong class="title">1. The ChessReview link</strong>
@@ -145,17 +156,6 @@
       <em>Open</em> (or <em>Always allow</em>). The game appears in the app, ready to review.</p>
     <p class="note small">If ChessReview is already running, the game is handed to that window.
       If it is closed, Windows starts it and opens the game.</p>
-  </div>
-
-  <div class="card">
-    <strong class="title">Opened in the wrong browser?</strong>
-    <p class="muted small" style="margin: 7px 0 10px">This page opens in your default browser.
-      If you play chess.com in a different one, copy this page&rsquo;s address, paste it there,
-      and do the setup in that browser. The address is served by ChessReview and only works
-      while the app is open &mdash; after a restart, reopen
-      <em>Set up the chess.com button</em> instead of using an old link.</p>
-    <code id="pageUrl" class="small"></code>
-    <button class="btn alt" type="button" id="copyPage" style="margin-left: 8px">Copy address</button>
   </div>
 
   <div class="card">
@@ -250,6 +250,8 @@
       }
       if (ok) {
         linkText.textContent = 'Windows is set up to open ChessReview from chess.com.';
+        enable.textContent = 'Repair the link';
+        enable.hidden = false;
         test.hidden = false;
         linkNote.hidden = false;
       } else if (on) {
