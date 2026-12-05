@@ -233,6 +233,15 @@ def registered():
     return _read_command() == command_for(os.path.abspath(sys.executable))
 
 
+def status():
+    """The link's current state for the UI, without changing anything."""
+    enabled = store.get_setting(SETTING, "0") == "1"
+    if not getattr(sys, "frozen", False):
+        return {"enabled": enabled, "registered": False,
+                "error": "Only the installed app can register the chessreview: link."}
+    return {"enabled": enabled, "registered": registered(), "error": ""}
+
+
 def apply():
     """Make HKCU match the saved setting. Returns a status dict for the UI.
 

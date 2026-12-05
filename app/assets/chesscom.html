@@ -12,7 +12,7 @@
     background: #ecebe8; color: #262421;
     font: 15px/1.55 "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
   }
-  main { max-width: 640px; margin: 0 auto; }
+  main { max-width: 680px; margin: 0 auto; }
   .brand { font-size: 19px; margin: 0 0 6px; }
   .brand b { color: #6fa03e; }
   h1 { font-size: 29px; line-height: 1.2; margin: 0 0 10px; }
@@ -22,6 +22,16 @@
     padding: 22px 24px; margin: 0 0 16px;
     box-shadow: 0 1px 2px rgba(38,36,33,.05), 0 2px 8px rgba(38,36,33,.04);
   }
+  .rowline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .card strong.title { display: block; font-size: 16px; }
+  .pill {
+    display: inline-block; flex: none; padding: 2px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: #eee; color: #6f6c67;
+  }
+  .pill.good { background: #e3f1d3; color: #4f7a28; }
+  .pill.bad { background: #f6e0dc; color: #a3412f; }
+  .inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   ol { margin: 0; padding-left: 22px; }
   li { margin: 0 0 20px; padding-left: 4px; }
   li:last-child { margin-bottom: 0; }
@@ -30,14 +40,23 @@
   .small { font-size: 13px; }
   .btn {
     display: inline-block; margin-top: 8px; padding: 9px 15px;
-    background: #81b64c; color: #fff; border-radius: 7px;
-    text-decoration: none; font-weight: 700;
+    background: #81b64c; color: #fff; border: 0; border-radius: 7px;
+    text-decoration: none; font: inherit; font-weight: 700; cursor: pointer;
   }
   .btn:hover { background: #6fa03e; }
   .btn.alt { background: #312e2b; }
   .btn.alt:hover { background: #45413c; }
+  .btn:disabled { opacity: .55; cursor: default; }
   code { background: #f2f1ee; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  kbd {
+    background: #f2f1ee; border: 1px solid #dddcd8; border-radius: 4px;
+    padding: 0 4px; font-size: 12px;
+  }
   #pageUrl, #scriptUrl { display: inline-block; max-width: 100%; word-break: break-all; vertical-align: middle; }
+  #bookmarkletCode {
+    display: block; margin-top: 10px; padding: 8px 10px;
+    max-width: 100%; word-break: break-all; color: #6f6c67;
+  }
   .note { border-left: 3px solid #81b64c; padding: 2px 0 2px 13px; margin: 18px 0 0; color: #4c4a46; }
 </style>
 </head>
@@ -45,78 +64,110 @@
 <main>
   <p class="brand">&#9822; Chess<b>Review</b></p>
   <h1>Review chess.com games in one click</h1>
-  <p class="lead">A one-time setup, a couple of minutes. After this, every finished chess.com game
-    gets an <strong>Open in ChessReview</strong> button.</p>
+  <p class="lead">One short setup per browser. After this, a finished chess.com game opens in
+    ChessReview ready to review &mdash; with an automatic button, or with a bookmark if you
+    would rather not install an extension.</p>
 
   <div class="card">
+    <div class="rowline">
+      <strong class="title">1. The ChessReview link</strong>
+      <span id="linkPill" class="pill">Checking&hellip;</span>
+    </div>
+    <p class="muted small" id="linkText" style="margin: 7px 0 0">Checking whether Windows can
+      open <code>chessreview:</code> links&hellip;</p>
+    <div class="inline">
+      <button class="btn" type="button" id="enableLink" hidden>Turn the link on</button>
+      <a class="btn alt" id="testLink" href="#" hidden>Test the link</a>
+    </div>
+    <p class="note small" id="linkNote" hidden>Test opens a sample game. If ChessReview appears,
+      this part is working. If nothing happens, click <em>Repair the link</em> above.</p>
+  </div>
+
+  <div class="card">
+    <strong class="title">2. Automatic button (recommended)</strong>
+    <p class="muted small" style="margin: 7px 0 0">Adds an <strong>Open in ChessReview</strong>
+      button beside chess.com&rsquo;s <strong>Game Review</strong> button.</p>
     <ol>
       <li>
-        <strong>Switch the link on in ChessReview</strong>
-        <span class="muted">Open <em>Accounts &amp; settings</em>, make sure your chess.com
-          username is filled in, and tick <em>Open chess.com games in ChessReview</em>.
-          Leave it on this dialog &mdash; you will click <em>Save</em> at the end.</span>
-      </li>
-      <li>
         <strong>Add Tampermonkey to this browser</strong>
-        <span class="muted">Tampermonkey is a free, widely used extension that runs small page
-          scripts like this one.</span><br>
+        <span class="muted">Free and widely used; it runs small page scripts like this one.</span><br>
         <a class="btn alt" href="https://www.tampermonkey.net/" target="_blank" rel="noopener">
           Get Tampermonkey</a>
-        <div class="muted small" style="margin-top:7px">Already have it? Skip to step 3.</div>
-        <div class="muted small" style="margin-top:7px">In Chrome, Edge or Brave, one more switch
-          is needed: open <code>chrome://extensions</code> (<code>edge://extensions</code> in
-          Edge, same page in Brave), click <em>Details</em> on Tampermonkey and turn on
-          <em>Allow User Scripts</em>. On Chrome versions before 138, turn on
-          <em>Developer mode</em> on that page instead. Without one of these, Tampermonkey
-          installs scripts but never runs them. Firefox needs nothing extra.</div>
+        <div class="muted small" style="margin-top: 7px">In Chrome, Edge or Brave, open
+          <code>chrome://extensions</code> (<code>edge://extensions</code> in Edge), click
+          <em>Details</em> on Tampermonkey and turn on <em>Allow User Scripts</em>. On Chrome
+          before 138, turn on <em>Developer mode</em> on that page instead. Without one of
+          these, Tampermonkey installs scripts but never runs them. Firefox needs nothing
+          extra.</div>
       </li>
       <li>
         <strong>Install the ChessReview button</strong>
         <span class="muted">Tampermonkey opens its install screen. Choose <em>Install</em>.</span><br>
         <a class="btn" href="/chessreview.user.js" id="install">Install the button</a>
-        <div class="muted small" style="margin-top:10px">No install screen? Copy this address,
-          open Tampermonkey's dashboard, open <em>Utilities</em>, paste it into the URL box
+        <div class="muted small" style="margin-top: 10px">No install screen? Copy this address,
+          open Tampermonkey&rsquo;s dashboard, open <em>Utilities</em>, paste it into the URL box
           there and install.</div>
         <code id="scriptUrl" class="small"></code>
-        <button class="btn alt" type="button" id="copyScript" style="margin-left:8px">Copy address</button>
-      </li>
-      <li>
-        <strong>Save in ChessReview</strong>
-        <span class="muted">Switch back to the ChessReview window, tick the box if it is still
-          empty, then click <em>Save</em>. Wait for &ldquo;chess.com link is on&rdquo; &mdash; until then the
-          button has nothing to open.</span>
+        <button class="btn alt" type="button" id="copyScript" style="margin-left: 8px">
+          Copy address</button>
       </li>
       <li>
         <strong>Reload chess.com</strong>
-        <span class="muted">Now open chess.com in this browser and press <em>F5</em>, or close
-          and reopen the tab. The button is added when the page loads, so a tab that was
-          already open will not show it yet.</span>
+        <span class="muted">Open chess.com and press <em>F5</em>, or close and reopen the tab.
+          A tab that was already open will not show the button.</span>
       </li>
     </ol>
   </div>
 
   <div class="card">
-    <strong>Opened in the wrong browser?</strong>
-    <p class="muted small" style="margin:6px 0 10px">This page opens in your default
-      browser. If you play chess.com in a different one, copy this page's address, paste
-      it there, and do steps 2 to 5 in that browser. The address is served by ChessReview
-      and only works while the app is open &mdash; after a restart, reopen
-      <em>Set up the chess.com button</em> instead of using an old link.</p>
-    <code id="pageUrl" class="small"></code>
-    <button class="btn alt" type="button" id="copyPage" style="margin-left:8px">Copy address</button>
+    <strong class="title">No extension? Use a bookmark &mdash; any browser</strong>
+    <p class="muted small" style="margin: 7px 0 0">Chrome, Edge, Firefox, Brave, Opera and
+      Vivaldi all support bookmarks, so this works everywhere without an extension.</p>
+    <div class="inline">
+      <a class="btn" id="bookmarklet" href="javascript:(function(){var m=location.pathname.match(/\/(?:game|analysis\/game)\/(live|daily)\/(\d+)/);if(!m){alert('Open a finished chess.com game first.');return}location.href='chessreview://open?url='+encodeURIComponent('https://www.chess.com/game/'+m[1]+'/'+m[2])})()">Open in ChessReview</a>
+      <button class="btn alt" type="button" id="copyBookmarklet">Copy bookmark</button>
+    </div>
+    <code id="bookmarkletCode" class="small"></code>
+    <p class="muted small" style="margin-top: 8px">Show the bookmarks bar (<kbd>Ctrl</kbd> +
+      <kbd>Shift</kbd> + <kbd>B</kbd>), then drag the green button onto it. On a finished
+      chess.com game, click the bookmark. It is one click per game instead of an inline
+      button, but it needs no extension at all.</p>
+    <p class="note small">If your browser removes <code>javascript:</code> when you paste the
+      address into a new bookmark, type <code>java</code> in front of it again, or drag the
+      button instead.</p>
   </div>
 
   <div class="card">
-    <strong>Using it</strong>
-    <p class="muted" style="margin:6px 0 0">Open any finished game on chess.com and click
-      <strong>Open in ChessReview</strong> next to the <strong>Game Review</strong> button.
-      On pages without that panel the same button floats in the bottom-right corner. The first
-      time, your browser asks whether to open ChessReview &mdash; choose <em>Open</em> (or
-      <em>Always allow</em>). The game appears in the app, ready to review.</p>
-    <p class="note small">If the button never appears, the <em>Allow User Scripts</em> switch
-      from step 2 is usually the reason, or the chess.com tab has not been reloaded. If it
-      appears but does nothing, the link is still switched off in ChessReview's settings, or
-      this browser has not been told to allow <code>chessreview:</code> links yet.</p>
+    <strong class="title">3. Use it</strong>
+    <p class="muted" style="margin: 7px 0 0">Open any finished game on chess.com and click
+      <strong>Open in ChessReview</strong> next to <strong>Game Review</strong> (or click the
+      bookmark). The first time, your browser asks whether to open ChessReview &mdash; choose
+      <em>Open</em> (or <em>Always allow</em>). The game appears in the app, ready to review.</p>
+    <p class="note small">If ChessReview is already running, the game is handed to that window.
+      If it is closed, Windows starts it and opens the game.</p>
+  </div>
+
+  <div class="card">
+    <strong class="title">Opened in the wrong browser?</strong>
+    <p class="muted small" style="margin: 7px 0 10px">This page opens in your default browser.
+      If you play chess.com in a different one, copy this page&rsquo;s address, paste it there,
+      and do the setup in that browser. The address is served by ChessReview and only works
+      while the app is open &mdash; after a restart, reopen
+      <em>Set up the chess.com button</em> instead of using an old link.</p>
+    <code id="pageUrl" class="small"></code>
+    <button class="btn alt" type="button" id="copyPage" style="margin-left: 8px">Copy address</button>
+  </div>
+
+  <div class="card">
+    <strong class="title">Still not working?</strong>
+    <p class="muted small" style="margin: 7px 0 10px">Open an issue on GitHub. The button below
+      fills in your app version and browser; add what you clicked and what happened, and a
+      screenshot if you can.</p>
+    <a class="btn alt" id="issueLink" href="https://github.com/Rudii0702/chessreview/issues/new" target="_blank" rel="noopener">Open an issue</a>
+    <p class="muted small" style="margin-top: 10px">The app log is at
+      <code>%LOCALAPPDATA%\ChessReview\chessreview.log</code> &mdash; attach it if the problem
+      keeps happening. You can also read the
+      <a href="https://github.com/Rudii0702/chessreview#if-the-chesscom-button-doesnt-work" target="_blank" rel="noopener">troubleshooting section</a>.</p>
   </div>
 </main>
 <script>
@@ -150,6 +201,114 @@
     document.getElementById('copyScript').addEventListener('click', function () {
       copy(scriptUrl, this, document.getElementById('scriptUrl'));
     });
+
+    var bookmarklet = document.getElementById('bookmarklet');
+    var bookmarkletCode = document.getElementById('bookmarkletCode');
+    bookmarkletCode.textContent = bookmarklet.getAttribute('href');
+    document.getElementById('copyBookmarklet').addEventListener('click', function () {
+      copy(bookmarklet.getAttribute('href'), this, bookmarkletCode);
+    });
+
+    var pill = document.getElementById('linkPill');
+    var linkText = document.getElementById('linkText');
+    var linkNote = document.getElementById('linkNote');
+    var enable = document.getElementById('enableLink');
+    var test = document.getElementById('testLink');
+    var version = '';
+
+    function issue(data) {
+      var info = data || {};
+      var body = [
+        'What happens:',
+        '',
+        '',
+        'What I tried:',
+        '- ',
+        '',
+        'App: ChessReview ' + (info.version || version || '?'),
+        'Windows: ' + (navigator.platform || '?'),
+        'Browser: ' + navigator.userAgent,
+      ].join('\n');
+      document.getElementById('issueLink').href =
+        'https://github.com/Rudii0702/chessreview/issues/new?title=' +
+        encodeURIComponent('chess.com button not working') +
+        '&body=' + encodeURIComponent(body);
+    }
+
+    function show(link) {
+      if (!link) return;
+      var ok = !!link.registered && !!link.enabled;
+      var on = !!link.enabled;
+      pill.textContent = ok ? 'On' : (on ? 'Needs repair' : 'Off');
+      pill.className = 'pill ' + (ok ? 'good' : 'bad');
+      enable.hidden = true;
+      test.hidden = true;
+      linkNote.hidden = true;
+      if (link.error && !ok) {
+        linkText.textContent = link.error;
+        return;
+      }
+      if (ok) {
+        linkText.textContent = 'Windows is set up to open ChessReview from chess.com.';
+        test.hidden = false;
+        linkNote.hidden = false;
+      } else if (on) {
+        linkText.textContent = 'The setting is on, but Windows has not registered the link yet.';
+        enable.textContent = 'Repair the link';
+        enable.hidden = false;
+      } else {
+        linkText.textContent = 'The link is off. Turn it on here, then reload chess.com.';
+        enable.textContent = 'Turn the link on';
+        enable.hidden = false;
+      }
+    }
+
+    function load() {
+      fetch('/api/chesscom/status', { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('status ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          version = data.version || version;
+          issue(data);
+          show(data);
+        })
+        .catch(function () {
+          pill.textContent = 'Unknown';
+          pill.className = 'pill bad';
+          linkText.textContent = 'Could not read the app status. Reopen this page from ' +
+            'ChessReview: Accounts & settings \u2192 Set up the chess.com button.';
+          enable.hidden = true;
+          test.hidden = true;
+          linkNote.hidden = true;
+        });
+    }
+
+    enable.addEventListener('click', function () {
+      enable.disabled = true;
+      fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chesscomOpen: true }),
+      }).then(function (res) {
+        return res.json().then(function (data) {
+          if (!res.ok) throw new Error(data.error || 'Could not save the setting.');
+          return data;
+        });
+      }).then(function (data) {
+        show(data.link);
+      }).catch(function (err) {
+        linkText.textContent = err.message || String(err);
+      }).finally(function () {
+        enable.disabled = false;
+      });
+    });
+
+    test.href = 'chessreview://open?url=' +
+      encodeURIComponent('https://www.chess.com/game/live/42');
+    window.addEventListener('focus', load);
+    load();
   })();
 </script>
 </body>

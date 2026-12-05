@@ -28,23 +28,24 @@ the next launch is the new version. Nothing to click, nothing to reinstall.
 
 ChessReview can put an **Open in ChessReview** button on chess.com game pages,
 so a finished game opens in the app ready to review instead of being clicked
-through again.
+through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
+&mdash; and there is a bookmark that works in any browser with no extension.
 
-1. Open **Accounts & settings**, fill in your chess.com username, and tick
-   **Open chess.com games in ChessReview**.
-2. With that dialog still open, click **Set up the chess.com button**. The page
-   it opens walks through the one-time browser setup: install the free
-   Tampermonkey extension, then the button script. In Chrome, Edge and Brave,
-   turn on **Allow User Scripts** for Tampermonkey on its details page
-   (`chrome://extensions`); without it the script installs but never runs.
-   Firefox needs nothing extra.
-3. Back in ChessReview, click **Save**. The app confirms with "chess.com link is
-   on"; until then the button has nothing to open.
-4. Reload chess.com, open a finished game and click **Open in ChessReview** next
-   to the **Game Review** button (on pages without that panel, the button floats
-   in the bottom-right corner). The browser asks once whether to open
-   ChessReview &mdash; choose Open. Setup is per browser, so repeat steps 2&ndash;4
-   in the browser you actually play in.
+1. Open **Accounts & settings**, fill in your chess.com username, then click
+   **Set up the chess.com button**. This saves your username and turns the
+   Windows `chessreview:` link on in one step. The line under the checkbox shows
+   whether Windows can open ChessReview.
+2. The setup page opens in your browser. Either:
+   - **Automatic button (recommended):** install the free Tampermonkey
+     extension and the ChessReview script. In Chrome, Edge and Brave, also turn
+     on **Allow User Scripts** for Tampermonkey on its details page
+     (`chrome://extensions`); without it the script installs but never runs.
+     Firefox needs nothing extra.
+   - **No extension:** drag the **Open in ChessReview** bookmark to your
+     bookmarks bar, then click it on a finished chess.com game.
+3. Reload chess.com. The button (or the bookmark) opens the game in ChessReview.
+   The first time, your browser asks whether to open ChessReview &mdash; choose
+   **Open** (or **Always allow**).
 
 If ChessReview is already running, the game is handed to that window; otherwise
 the app starts and shows it. The link is registered per user under HKCU (no
@@ -52,6 +53,29 @@ administrator rights) and is removed again when the setting is turned off. If
 you delete the app, turn that setting off first, or the `chessreview:` link
 stays registered and opens nothing. Only standard chess games can be reviewed,
 and the game has to be finished.
+
+### If the chess.com button doesn't work
+
+- **No button on chess.com.** The userscript is not running. In Chrome, Edge or
+  Brave open `chrome://extensions`, click **Details** on Tampermonkey and turn
+  on **Allow User Scripts** (older Chrome: **Developer mode**). Make sure the
+  ChessReview script is enabled in Tampermonkey's dashboard, then reload the
+  chess.com tab. If you would rather not use an extension, use the bookmark on
+  the setup page instead.
+- **The button appears but nothing opens.** The Windows link is off or broken.
+  Open **Accounts & settings**: the line under **Open chess.com games in
+  ChessReview** says whether the link is on. Click **Set up the chess.com
+  button**; it repairs the link and reopens the setup page. Then click **Test
+  the link** there &mdash; it opens a sample game. If the browser asks, choose
+  **Open**.
+- **Nothing happens after "Open".** Let ChessReview finish starting (a cold
+  start can take a few seconds), then click again. Opening a game also needs an
+  internet connection, because it is fetched from chess.com.
+- **Still stuck.** [Open an issue](https://github.com/Rudii0702/chessreview/issues/new)
+  with your Windows version, browser and version, the app version, what you
+  clicked and what happened (a screenshot helps), and the log from
+  `%LOCALAPPDATA%\ChessReview\chessreview.log`. The setup page's **Open an
+  issue** button fills in the app and browser details for you.
 
 ## Run from source
 

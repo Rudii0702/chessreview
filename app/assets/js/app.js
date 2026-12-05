@@ -1069,9 +1069,25 @@ function fillPieceSets(names) {
     '<option value="' + esc(n) + '">' + esc(setLabel(n)) + '</option>').join('');
 }
 
+function paintChesscomLink(link) {
+  const el = $('#chesscomLinkStatus');
+  if (!el) return;
+  const on = !!(link && link.enabled && link.registered);
+  if (!on && link && link.error) {
+    el.textContent = link.error;
+    el.style.color = '';
+    return;
+  }
+  el.textContent = on
+    ? 'Windows link: on \u2014 chess.com can open ChessReview.'
+    : 'Windows link: off \u2014 click \u201cSet up the chess.com button\u201d below.';
+  el.style.color = on ? '#6fa03e' : '';
+}
+
 function openSettings() {
   $('#setChesscom').value = state.settings.chesscom || '';
   $('#setChesscomOpen').checked = !!state.settings.chesscomOpen;
+  paintChesscomLink(state.settings.chesscomLink);
   $('#setLichess').value = state.settings.lichess || '';
   $('#setDepth').value = String(state.settings.depth || 18);
   $('#setTheme').value = state.settings.theme === 'dark' ? 'dark' : 'light';
@@ -1116,6 +1132,8 @@ async function saveSettings() {
       chesscomOpen: $('#setChesscomOpen').checked,
     });
     state.settings = res.settings;
+    if (res.link) state.settings.chesscomLink = res.link;
+    paintChesscomLink(state.settings.chesscomLink);
     applyTheme(res.settings.theme);
     applyLook();
     repaintPieces();
@@ -1221,9 +1239,30 @@ function wire() {
 
   $('#setupChesscom').addEventListener('click', async () => {
     try {
+      // Clicking setup is the request to make the button work: save the
+      // username and turn the link on before the browser page opens, so a
+      // missed checkbox or Save cannot leave the page with nothing behind it.
+      const saved = await api('/api/settings', {
+        chesscom: $('#setChesscom').value,
+        chesscomOpen: true,
+      });
+      state.settings = saved.settings;
+      state.settings.chesscomLink = saved.link || saved.settings.chesscomLink;
+      $('#setChesscomOpen').checked = true;
+      paintChesscomLink(state.settings.chesscomLink);
       const res = await api('/api/chesscom/setup', {});
-      if (res.opened) toast('Opened the setup page in your browser', 'ok');
-      else toast('Open this in your browser: ' + res.url);
+      if (res.link) state.settings.chesscomLink = res.link;
+      paintChesscomLink(state.settings.chesscomLink);
+      $('#settingsModal').hidden = true;
+      if (res.link && res.link.registered) {
+        toast('chess.com link is on \u2014 finish the browser setup', 'ok');
+      } else if (res.link && res.link.error) {
+        toast(res.link.error);
+      } else if (res.opened) {
+        toast('Opened the setup page in your browser', 'ok');
+      } else {
+        toast('Open this in your browser: ' + res.url);
+      }
     } catch (err) {
       toast(err.message);
     }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChessReview — review chess.com games
 // @namespace    https://github.com/Rudii0702/chessreview
-// @version      1.2.1
+// @version      1.2.2
 // @description  Adds an "Open in ChessReview" button beside chess.com's Game Review.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -18,8 +18,12 @@
   var GAME = /\/(?:game|analysis\/game)\/(live|daily)\/(\d+)/;
   var REVIEW = /game review/i;
   var LABEL = 'Open in ChessReview';
+  var HINT = 'ChessReview did not open. In the browser prompt choose Open. ' +
+    'If there was no prompt, open ChessReview \u2192 Settings and click ' +
+    '\u201cSet up the chess.com button\u201d.';
   var pill = null;
   var inline = null;
+  var hint = null;
 
   function currentGame() {
     var m = location.pathname.match(GAME);
@@ -27,8 +31,31 @@
   }
 
   function anchorGame(anchor) {
-    var m = (anchor.getAttribute('href') || '').match(/\/analysis\/game\/(live|daily)\/(\d+)/);
+    var href = anchor && typeof anchor.getAttribute === 'function'
+      ? anchor.getAttribute('href') : '';
+    var m = (href || '').match(/\/analysis\/game\/(live|daily)\/(\d+)/);
     return m ? location.origin + '/game/' + m[1] + '/' + m[2] : null;
+  }
+
+  function showHint() {
+    if (!hint || !hint.isConnected) {
+      hint = document.createElement('div');
+      hint.id = 'cr-open-review-hint';
+      hint.style.cssText = [
+        'position:fixed', 'left:50%', 'bottom:82px', 'transform:translateX(-50%)',
+        'z-index:2147483001', 'max-width:440px', 'padding:10px 14px',
+        'border-radius:8px', 'background:#312e2b', 'color:#f2f1ef',
+        'font:13px/1.45 "Segoe UI",system-ui,sans-serif',
+        'box-shadow:0 6px 24px rgba(0,0,0,.35)'
+      ].join(';');
+      document.body.appendChild(hint);
+    }
+    hint.textContent = HINT;
+    hint.style.display = 'block';
+    window.clearTimeout(showHint.timer);
+    showHint.timer = window.setTimeout(function () {
+      if (hint) hint.style.display = 'none';
+    }, 20000);
   }
 
   function openLink(url, button) {
@@ -37,12 +64,19 @@
     button.style.opacity = '.7';
     button.disabled = true;
     window.location.href = 'chessreview://open?url=' + encodeURIComponent(url);
-    // A cold app launch can take a few seconds before the browser hands over.
+    // A cold app launch can take a few seconds. If the tab still has focus
+    // after that, nothing took over: say how to fix it instead of silently
+    // resetting the button.
+    window.setTimeout(function () {
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        showHint();
+      }
+    }, 12000);
     window.setTimeout(function () {
       button.textContent = button.dataset.label;
       button.style.opacity = '1';
       button.disabled = false;
-    }, 10000);
+    }, 15000);
   }
 
   function styleButton(el) {
@@ -62,13 +96,13 @@
     el.addEventListener('mouseleave', function () { el.style.background = '#312e2b'; });
   }
 
-  function makeInline(anchor) {
+  function makeInline(control) {
     var el = document.createElement('button');
     el.id = 'cr-open-review-inline';
     styleButton(el);
-    // Match the Game Review button's box, so the pair reads as one button
+    // Match the Game Review control's box, so the pair reads as one button
     // group: same height, margins, padding and type size.
-    var cs = getComputedStyle(anchor);
+    var cs = getComputedStyle(control);
     el.style.margin = cs.margin;
     el.style.height = cs.height;
     el.style.padding = cs.padding;
@@ -81,11 +115,11 @@
       // click bubble into its handlers.
       event.preventDefault();
       event.stopPropagation();
-      // Read the anchor at click time: chess.com can reuse the same anchor
-      // node for a new game without replacing it.
-      openLink(anchorGame(el.__anchor) || currentGame(), el);
+      // Read the control at click time: chess.com can reuse the same node for
+      // a new game without replacing it.
+      openLink(anchorGame(el.__control) || currentGame(), el);
     });
-    el.__anchor = anchor;
+    el.__control = control;
     return el;
   }
 
@@ -108,11 +142,20 @@
     return el;
   }
 
-  function reviewAnchor() {
+  function reviewControl() {
     var anchors = document.querySelectorAll('a[href*="/analysis/game/"]');
     for (var i = 0; i < anchors.length; i++) {
       if (REVIEW.test(anchors[i].textContent || '') && anchors[i].offsetParent !== null) {
         return anchors[i];
+      }
+    }
+    // Some chess.com layouts render this control as a button instead of an
+    // anchor, with the game id only in the page URL.
+    var buttons = document.querySelectorAll('button, [role="button"]');
+    for (var j = 0; j < buttons.length; j++) {
+      if (buttons[j].id.indexOf('cr-open-review') === 0) continue;
+      if (REVIEW.test(buttons[j].textContent || '') && buttons[j].offsetParent !== null) {
+        return buttons[j];
       }
     }
     return null;
@@ -120,7 +163,7 @@
 
   function finishedPage() {
     if (/\/analysis\/game\//.test(location.pathname)) return true;
-    // Without a review anchor, only offer the fallback where chess.com is
+    // Without a review control, only offer the fallback where chess.com is
     // showing a result. An in-progress game would only produce an error.
     var marks = document.querySelectorAll('[class*="game-over"], [class*="game-result"]');
     for (var i = 0; i < marks.length; i++) {
@@ -134,18 +177,18 @@
     var stale = document.getElementById('cr-open-review-inline');
     if (stale && stale !== inline) stale.remove();
     var url = currentGame();
-    var anchor = url ? reviewAnchor() : null;
+    var control = url ? reviewControl() : null;
 
-    // Drop an inline button whose anchor was re-rendered or hidden.
-    if (inline && (!inline.isConnected || inline.__anchor !== anchor)) {
+    // Drop an inline button whose control was re-rendered or hidden.
+    if (inline && (!inline.isConnected || inline.__control !== control)) {
       inline.remove();
       inline = null;
     }
 
-    if (anchor && anchor.parentElement) {
+    if (control && control.parentElement) {
       if (!inline) {
-        inline = makeInline(anchor);
-        anchor.parentElement.insertBefore(inline, anchor.nextSibling);
+        inline = makeInline(control);
+        control.parentElement.insertBefore(inline, control.nextSibling);
       }
       if (pill) { pill.remove(); pill = null; }
       return;

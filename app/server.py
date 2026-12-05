@@ -119,6 +119,7 @@ def _settings():
             "bg", "default") in BACKDROPS else "default",
         "enginePath": store.get_setting("enginePath", "") or "",
         "chesscomOpen": store.get_setting(protocol.SETTING, "0") == "1",
+        "chesscomLink": protocol.status(),
     }
 
 
@@ -402,6 +403,9 @@ class Handler(BaseHTTPRequestHandler):
                     "openGame": opened["id"],
                     "openError": opened["error"],
                 })
+            if path == "/api/chesscom/status":
+                return self._json(200, dict(
+                    protocol.status(), version=version.__version__))
             if path == "/api/update":
                 return self._json(200, update.check(force="force=1" in self.path))
             if path == "/api/update/download":
@@ -510,6 +514,11 @@ class Handler(BaseHTTPRequestHandler):
                 ok, error = start_open(link)
                 return self._json(200 if ok else 400, {"queued": ok, "error": error})
             if path == "/api/chesscom/setup":
+                # Clicking Setup is the request to make the button work, so the
+                # link is turned on here: a missed checkbox or Save must not
+                # leave the browser page with nothing behind it.
+                store.set_setting(protocol.SETTING, "1")
+                link = protocol.apply()
                 # The app window is not a browser, so the one-time userscript
                 # setup opens where the extension actually lives.
                 url = "http://127.0.0.1:%d/chesscom.html" % self.server.server_address[1]
@@ -519,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
                     opened = bool(webbrowser.open(url))
                 except Exception:  # noqa: BLE001
                     opened = False
-                return self._json(200, {"opened": opened, "url": url})
+                return self._json(200, {"opened": opened, "url": url, "link": link})
             if path == "/api/sync":
                 site = body.get("site")
                 if site not in ("chesscom", "lichess"):

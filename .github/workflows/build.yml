@@ -65,9 +65,24 @@ jobs:
           name: ChessReview-windows
           path: dist/ChessReview.exe
 
+      - name: Compose release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: notes
+        shell: bash
+        run: |
+          file=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$file" ]; then
+            {
+              echo 'body<<CHESSREVIEW_NOTES_EOF'
+              cat "$file"
+              echo 'CHESSREVIEW_NOTES_EOF'
+            } >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/ChessReview.exe
+          body: ${{ steps.notes.outputs.body }}
           generate_release_notes: true
