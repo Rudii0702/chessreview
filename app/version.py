@@ -4,7 +4,7 @@ Bump __version__ and push a matching tag (vX.Y.Z): the GitHub workflow builds th
 exe and publishes it, and running copies pick it up on their next quit.
 """
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 
 # owner/repo of the public GitHub repository holding the releases.
 # Set this once and every installed copy knows where to look for updates.

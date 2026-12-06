@@ -7,6 +7,7 @@
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; padding: 44px 20px 60px;
     background: #ecebe8; color: #262421;
@@ -104,11 +105,13 @@
         <span class="muted">Free and widely used; it runs small page scripts like this one.</span><br>
         <a class="btn alt" href="https://www.tampermonkey.net/" target="_blank" rel="noopener">
           Get Tampermonkey</a>
-        <div class="muted small" style="margin-top: 7px">In Chrome, Edge or Brave, open
-          <code>chrome://extensions</code> (<code>edge://extensions</code> in Edge), click
-          <em>Details</em> on Tampermonkey and turn on <em>Allow User Scripts</em>. On Chrome
-          before 138, turn on <em>Developer mode</em> on that page instead. Without one of
-          these, Tampermonkey installs scripts but never runs them. Firefox needs nothing
+        <div class="muted small" style="margin-top: 7px">In Chrome, Edge, Brave, Opera or
+          Vivaldi, open the browser's extensions page (<code>chrome://extensions</code>,
+          <code>edge://extensions</code> in Edge, <code>opera://extensions</code> in Opera,
+          <code>vivaldi://extensions</code> in Vivaldi), click <em>Details</em> on
+          Tampermonkey and turn on <em>Allow User Scripts</em>. On Chrome before 138, turn
+          on <em>Developer mode</em> on that page instead. Without one of these,
+          Tampermonkey installs scripts but never runs them. Firefox needs nothing
           extra.</div>
       </li>
       <li>
@@ -246,6 +249,10 @@
       linkNote.hidden = true;
       if (link.error && !ok) {
         linkText.textContent = link.error;
+        // Keep a way out: the error may be transient (Windows busy, a locked
+        // registry key), so the retry stays on screen instead of a dead end.
+        enable.textContent = 'Try again';
+        enable.hidden = false;
         return;
       }
       if (ok) {

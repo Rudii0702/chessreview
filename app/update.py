@@ -38,7 +38,9 @@ def cleanup():
     """Remove the previous update script and any partial download."""
     folder = updates_dir()
     for name in os.listdir(folder):
-        if name == "apply-update.cmd" or name.endswith(".part"):
+        # Older updaters left an apply-update.cmd.old in this folder, so match
+        # the prefix instead of one exact name.
+        if name.startswith("apply-update.cmd") or name.endswith(".part"):
             try:
                 os.remove(os.path.join(folder, name))
             except OSError:

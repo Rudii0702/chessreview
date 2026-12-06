@@ -1073,6 +1073,7 @@ function paintChesscomLink(link) {
   const el = $('#chesscomLinkStatus');
   if (!el) return;
   const on = !!(link && link.enabled && link.registered);
+  const enabled = !!(link && link.enabled);
   if (!on && link && link.error) {
     el.textContent = link.error;
     el.style.color = '';
@@ -1080,7 +1081,9 @@ function paintChesscomLink(link) {
   }
   el.textContent = on
     ? 'Windows link: on \u2014 chess.com can open ChessReview.'
-    : 'Windows link: off \u2014 click \u201cSet up the chess.com button\u201d below.';
+    : (enabled
+      ? 'Windows link: the setting is on but Windows has not registered it \u2014 click \u201cSet up the chess.com button\u201d above to repair it.'
+      : 'Windows link: off \u2014 click \u201cSet up the chess.com button\u201d above.');
   el.style.color = on ? '#6fa03e' : '';
 }
 

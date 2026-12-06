@@ -38,10 +38,12 @@ through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
    play chess.com in &mdash; the setup page opens in your default browser.
 2. The setup page opens in your browser. Either:
    - **Automatic button (recommended):** install the free Tampermonkey
-     extension and the ChessReview script. In Chrome, Edge and Brave, also turn
-     on **Allow User Scripts** for Tampermonkey on its details page
-     (`chrome://extensions`, `edge://extensions` in Edge); without it the script
-     installs but never runs. Firefox needs nothing extra.
+     extension and the ChessReview script. In Chrome, Edge, Brave, Opera and
+     Vivaldi, also turn on **Allow User Scripts** for Tampermonkey on its
+     details page (open your browser's extensions page: `chrome://extensions`,
+     `edge://extensions` in Edge, `opera://extensions` in Opera,
+     `vivaldi://extensions` in Vivaldi); without it the script installs but
+     never runs. Firefox needs nothing extra.
    - **No extension:** drag the **Open in ChessReview** bookmark to your
      bookmarks bar, then click it on a finished chess.com game.
 3. Reload chess.com. The button (or the bookmark) opens the game in ChessReview.
@@ -57,9 +59,11 @@ and the game has to be finished.
 
 ### If the chess.com button doesn't work
 
-- **No button on chess.com.** The userscript is not running. In Chrome, Edge or
-  Brave open `chrome://extensions`, click **Details** on Tampermonkey and turn
-  on **Allow User Scripts** (older Chrome: **Developer mode**). Make sure the
+- **No button on chess.com.** The userscript is not running. Open your
+  browser's extensions page (`chrome://extensions`, `edge://extensions` in Edge,
+  `opera://extensions` in Opera, `vivaldi://extensions` in Vivaldi), click
+  **Details** on Tampermonkey and turn on **Allow User Scripts** (older Chrome:
+  **Developer mode**). Firefox needs nothing extra. Make sure the
   ChessReview script is enabled in Tampermonkey's dashboard, then reload the
   chess.com tab. Also make sure you set it up in the browser you play in, not
   just your default browser. If you would rather not use an extension, use the
