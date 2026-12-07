@@ -69,11 +69,10 @@ and the game has to be finished.
   just your default browser. If you would rather not use an extension, use the
   bookmark on the setup page instead.
 - **The button appears but nothing opens.** The Windows link is off or broken.
-  Open **Accounts & settings**: the line under **Let chess.com open games in
-  ChessReview** says whether the link is on. Click **Set up the chess.com
-  button**; it repairs the link and reopens the setup page. Then click **Test
-  the link** there &mdash; it opens a sample game. If the browser asks, choose
-  **Open**.
+  Open **Accounts & settings**: the line under **Set up the chess.com button**
+  says whether the link is on. Click that button; it repairs the link and
+  reopens the setup page. Then click **Test the link** there &mdash; it opens a
+  sample game. If the browser asks, choose **Open**.
 - **Nothing happens after "Open".** Let ChessReview finish starting (a cold
   start can take a few seconds), then click again. Opening a game also needs an
   internet connection, because it is fetched from chess.com.
