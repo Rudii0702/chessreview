@@ -153,6 +153,9 @@ def _start_menu_shortcut():
     A bare exe is invisible to Start-menu search: Windows only indexes shortcuts
     and apps it was told about. The marker below means it is only rewritten when
     the exe path changes, which also repairs it after someone moves the exe.
+    The marker is only trusted when it is newer than the shortcut itself: a run
+    can be killed after saving the shortcut but before recording the path, and
+    a stale marker would otherwise leave the link pointing at a dead exe.
     """
     if not FROZEN:
         return
@@ -166,9 +169,10 @@ def _start_menu_shortcut():
     try:
         with open(marker, encoding="utf-8") as fh:
             done = fh.read().strip()
+        fresh = done == exe and os.path.getmtime(marker) >= os.path.getmtime(lnk)
     except OSError:
-        done = ""
-    if done == exe and os.path.isfile(lnk):
+        fresh = False
+    if fresh:
         # Already pointing at this exe; a PowerShell launch per start is just
         # wasted work in the middle of startup. Rewritten when the exe moves.
         return
@@ -185,7 +189,7 @@ def _start_menu_shortcut():
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
              "-Command", script],
-            capture_output=True, timeout=25, creationflags=0x08000000,
+            capture_output=True, timeout=25, creationflags=0x08000000, check=True,
         )
         with open(marker, "w", encoding="utf-8") as fh:
             fh.write(exe)
