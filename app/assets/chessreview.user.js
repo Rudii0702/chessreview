@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChessReview — review chess.com games
 // @namespace    https://github.com/Rudii0702/chessreview
-// @version      1.2.2
+// @version      1.2.3
 // @description  Adds an "Open in ChessReview" button beside chess.com's Game Review.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -19,8 +19,8 @@
   var REVIEW = /game review/i;
   var LABEL = 'Open in ChessReview';
   var HINT = 'ChessReview did not open. In the browser prompt choose Open. ' +
-    'If there was no prompt, open ChessReview \u2192 Settings and click ' +
-    '\u201cSet up the chess.com button\u201d.';
+    'If there was no prompt, open ChessReview, click \u201cAccounts & settings\u201d, ' +
+    'then \u201cSet up the chess.com button\u201d.';
   var pill = null;
   var inline = null;
   var hint = null;

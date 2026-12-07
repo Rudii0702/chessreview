@@ -157,7 +157,7 @@ def ensure_engine(explicit=None):
             magic = fh.read(2)
         if magic != b"MZ" or os.path.getsize(part) < (20 << 20):
             raise RuntimeError("the bundled engine unpacked damaged; "
-                               "set an engine path in Settings to use your own")
+                               "set an engine path in Accounts & settings to use your own")
         # Another instance may have finished while this one was decompressing.
         if _stamped(dest, ident):
             os.remove(part)

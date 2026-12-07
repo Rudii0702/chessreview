@@ -351,7 +351,7 @@ def _from_archive(target, game, username):
     if not names:
         raise LinkError(
             "chess.com didn't return that game. Add your chess.com username in "
-            "Settings, then click the button again."
+            "Accounts & settings, then click the button again."
         )
 
     failure = None

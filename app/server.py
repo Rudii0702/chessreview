@@ -371,7 +371,17 @@ class Handler(BaseHTTPRequestHandler):
         if rel.startswith(".."):
             self._send(403, "forbidden", "text/plain")
             return
-        full = os.path.join(ASSET_DIR, rel.replace("/", os.sep))
+        root = os.path.abspath(ASSET_DIR)
+        full = os.path.abspath(os.path.join(root, rel.replace("/", os.sep)))
+        # A request like /C:/Windows/win.ini joins to an absolute path outside
+        # the assets folder, so confirm the resolved file is still inside it.
+        try:
+            inside = os.path.commonpath([root, full])
+        except ValueError:  # different drives
+            inside = ""
+        if os.path.normcase(inside) != os.path.normcase(root):
+            self._send(403, "forbidden", "text/plain")
+            return
         if not os.path.isfile(full):
             self._send(404, "not found", "text/plain")
             return

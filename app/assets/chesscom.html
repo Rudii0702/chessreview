@@ -229,7 +229,8 @@
         '- ',
         '',
         'App: ChessReview ' + (info.version || version || '?'),
-        'Windows: ' + (navigator.platform || '?'),
+        'Windows: ' + ((navigator.userAgent.match(/Windows NT [\d.]+/) ||
+          [navigator.platform || '?'])[0]),
         'Browser: ' + navigator.userAgent,
       ].join('\n');
       document.getElementById('issueLink').href =

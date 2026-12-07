@@ -1152,7 +1152,7 @@ async function saveSettings() {
     $('#settingsModal').hidden = true;
     if (res.link && res.link.error) toast(res.link.error);
     else if (res.link && res.link.enabled && res.link.registered)
-      toast('Saved \u2014 chess.com link is on', 'ok');
+      toast('Saved \u2014 Windows link is on', 'ok');
     else toast('Saved', 'ok');
   } catch (err) {
     toast(err.message);

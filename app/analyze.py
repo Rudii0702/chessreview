@@ -411,7 +411,7 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
     path = find_engine(engine_path)
     if not path:
         raise RuntimeError("Stockfish was not found. Put stockfish.exe in the engine folder "
-                           "or set the engine path in Settings.")
+                           "or set the engine path in Accounts & settings.")
 
     depth = max(6, min(MAX_DEPTH, int(depth)))
     budget = NODE_BUDGET.get(depth)
