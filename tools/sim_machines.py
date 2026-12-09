@@ -271,22 +271,53 @@ class Machine:
         except OSError:
             return ""
 
+    def stop_processes(self):
+        """Stop every copy started from this machine, PyInstaller parent too.
+
+        A one-file build runs as a parent bootloader and a Python child with the
+        same exe path. Killing only the child leaves the parent behind, and a
+        second launch can leave an older port in running.json. Matching the exe
+        path under this machine's folder catches both processes.
+        """
+        script = (
+            "$prefix='%s';"
+            "Get-CimInstance Win32_Process -Filter \"Name='ChessReview.exe'\" | "
+            "Where-Object { $_.ExecutablePath -and "
+            "$_.ExecutablePath.StartsWith($prefix) } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
+            "-ErrorAction SilentlyContinue }"
+        ) % ps_quote(str(self.root))
+        try:
+            run_ps(script)
+        except Exception:  # noqa: BLE001 - the folder cleanup still runs
+            pass
+        kill(self.pid)
+
     def cleanup(self, keep=False):
         try:
             if self.port:
-                http_post(self.port, "/api/quit", {})
-        except Exception:  # noqa: BLE001 - already gone
-            pass
-        wait_for(lambda: not (self.data / "running.json").exists(), 20,
-                 "running.json to go away")
-        kill(self.pid)
-        if self.out:
-            self.out.close()
-        delete_reg_tree(self.reg_root)
-        if keep:
-            print("    kept: %s" % self.root)
-        else:
-            shutil.rmtree(self.root, ignore_errors=True)
+                try:
+                    http_post(self.port, "/api/quit", {})
+                except Exception:  # noqa: BLE001 - already gone
+                    pass
+            try:
+                wait_for(lambda: not (self.data / "running.json").exists(), 10,
+                         "running.json to go away")
+            except AssertionError:
+                pass
+            self.stop_processes()
+        finally:
+            if self.out:
+                self.out.close()
+            delete_reg_tree(self.reg_root)
+            if keep:
+                print("    kept: %s" % self.root)
+            else:
+                for _ in range(5):
+                    shutil.rmtree(self.root, ignore_errors=True)
+                    if not self.root.exists():
+                        break
+                    time.sleep(0.4)
 
     def check(self, live=False, edge=False):
         assert self.installed.is_file(), "installed exe is missing"
