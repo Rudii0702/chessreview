@@ -48,12 +48,13 @@ so a finished game opens in the app ready to review instead of being clicked
 through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
 &mdash; and there is a bookmark that works in any browser with no extension.
 
-1. On a new install the setup page opens by itself on the first launch. To open
-   it again, go to **Accounts & settings**, fill in your chess.com username, then
-   click **Set up the chess.com button**. This saves your username and turns the
-   Windows `chessreview:` link on in one step. The line under **Set up** shows
-   whether Windows can open ChessReview. Do this in the browser you actually
-   play chess.com in &mdash; the setup page opens in your default browser.
+1. On a new install the setup page opens by itself on the first launch. If you
+   close it before you finish, open it again from **Accounts & settings**: fill
+   in your chess.com username, then click **Set up the chess.com button**. This
+   saves your username and turns the Windows `chessreview:` link on in one step.
+   The line under **Set up** shows whether Windows can open ChessReview. Do this
+   in the browser you actually play chess.com in &mdash; the setup page opens in
+   your default browser.
 2. The setup page opens in your browser. Either:
    - **Automatic button (recommended):** install the free Tampermonkey
      extension and the ChessReview script. In Chrome, Edge, Brave, Opera and
@@ -68,14 +69,15 @@ through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
    The first time, your browser asks whether to open ChessReview &mdash; choose
    **Open** (or **Always allow**).
 
-### Why the browser still needs one click
+### Why the browser still needs your clicks
 
 No browser lets a program add an extension without the person saying yes. That
 is a browser safety rule, not something ChessReview can turn off. So the setup
 page does everything it can: it detects the browser you opened it in, opens the
 right Tampermonkey store page for it, and gives you the ChessReview button to
-install. You press **Add** once, come back, then press **Install**. After that,
-the chess.com button works without more setup.
+install. You press **Add** once, come back to the tab, then press **Install**.
+Both clicks are browser security, and they are needed once per browser. After
+that, the chess.com button works without more setup.
 
 If ChessReview is already running, the game is handed to that window; otherwise
 the app starts and shows it. The link is registered per user under HKCU (no
@@ -91,6 +93,9 @@ game has to be finished.
   `%LOCALAPPDATA%\Programs\ChessReview\ChessReview.exe`, not from Downloads.
   The Start menu entry and the link use that path. If you cannot find it, paste
   `%LOCALAPPDATA%\Programs\ChessReview` into the address bar of File Explorer.
+- **I ran a new download while the app was open.** The new copy hands the
+  launch to the open app and removes itself. Close ChessReview, then run the
+  download again if it was a newer version.
 - **No button on chess.com.** The userscript is not running. Open your
   browser's extensions page (`chrome://extensions`, `edge://extensions` in Edge,
   `opera://extensions` in Opera, `vivaldi://extensions` in Vivaldi), click

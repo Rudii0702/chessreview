@@ -5,9 +5,10 @@ remove it without asking. The standard home for a per-user app is
 ``%LOCALAPPDATA%\\Programs\\ChessReview``. This module copies a running exe there
 on its first launch, starts the copy, and leaves exactly one exe behind.
 
-The new copy deletes the old download. A running exe cannot delete itself, so the
-path travels in an environment variable and the installed copy retries until the
-old process has gone.
+The new copy removes the old download. A running exe cannot delete itself, so
+the path is written to ``move-source.txt`` before the new copy starts. The
+installed copy watches that file and removes the download once it is free. The
+file also lets a later launch finish the job if the app was closed too quickly.
 """
 import os
 import re
@@ -18,9 +19,9 @@ import threading
 import time
 
 FOLDER = "ChessReview"
-CLEANUP_ENV = "CHESSREVIEW_CLEANUP"
 CLEANUP_FILE = "move-source.txt"
 BROWSER_LOG_ENV = "CHESSREVIEW_BROWSER_LOG"
+TESTING_ENV = "CHESSREVIEW_TESTING"
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
 
@@ -45,9 +46,18 @@ def is_installed(exe=None):
     return os.path.normcase(here) == os.path.normcase(installed_exe())
 
 
+def setup_url(port):
+    """The one first-run page, shared by the launch thread and the button."""
+    return "http://127.0.0.1:%d/chesscom.html?auto=1" % int(port)
+
+
+def _testing():
+    return os.environ.get(TESTING_ENV) == "1"
+
+
 def open_browser(url):
     """Open the default browser, with a file log that the tests can read."""
-    log = os.environ.get(BROWSER_LOG_ENV)
+    log = os.environ.get(BROWSER_LOG_ENV) if _testing() else ""
     if log:
         try:
             with open(log, "a", encoding="utf-8") as fh:
@@ -76,7 +86,7 @@ def _remove_quiet(path):
         pass
 
 
-def _child_env(source):
+def _child_env():
     """This process's environment, ready for the installed copy.
 
     PyInstaller marks its own child processes with _PYI* variables. Passing them
@@ -87,15 +97,62 @@ def _child_env(source):
     for name in list(env):
         if name.startswith("_PYI") or name.startswith("_MEI"):
             env.pop(name, None)
-    env[CLEANUP_ENV] = source
     return env
+
+
+def _probe_live():
+    try:
+        import json
+        import urllib.request
+
+        import store
+
+        with open(os.path.join(store.data_dir(), "running.json"), encoding="utf-8") as fh:
+            info = json.load(fh)
+        port = int(info.get("port") or 0)
+        if not 1 <= port <= 65535:
+            return False
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/api/bootstrap" % port, timeout=1.5) as res:
+            answer = json.loads(res.read() or b"{}")
+        # /api/bootstrap has these two keys; a stranger on the port will not.
+        return bool(answer.get("version")) and "classOrder" in answer
+    except Exception:  # noqa: BLE001 - no answer means no running app
+        return False
+
+
+def _live_app(timeout=3.0):
+    """True when the installed copy answers on its recorded port.
+
+    A just-started installed copy holds its exe before the server is listening,
+    so give it a few seconds instead of starting a second app.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _probe_live():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _route_to_running(argv):
+    """Give a link to the open app and bring its window forward."""
+    try:
+        import protocol
+
+        link = protocol.link_from_argv(argv)
+        if link:
+            protocol.handoff(link)
+        protocol.focus()
+    except Exception:  # noqa: BLE001 - focus and hand-off are niceties
+        pass
 
 
 def move_into_place(argv):
     """Copy this exe into the install folder and start the copy there.
 
-    Returns True when the installed copy is running, so the caller must exit.
-    Returns False in a source checkout, when this is already the installed
+    Returns True when the installed copy has this launch, so the caller must
+    exit. Returns False in a source checkout, when this is already the installed
     copy, or when the move failed and this copy should carry on.
     """
     if not getattr(sys, "frozen", False):
@@ -116,10 +173,17 @@ def move_into_place(argv):
             raise IOError("the copied file is not the same size")
         os.replace(part, target)
     except PermissionError:
-        # The installed copy is open and locks its exe. Keep this download as it
-        # is; the installed app's own updater will move it forward.
-        print("[chessreview] install: the installed copy is in use; staying here")
+        # The installed exe is open and Windows will not replace it. Do not
+        # start a second server: that would make two copies, and its running.json
+        # would send later chess.com links to the wrong process.
         _remove_quiet(part)
+        if path_ok and _live_app():
+            print("[chessreview] install: the installed copy is already running")
+            # The installed copy's watcher removes this download after exit.
+            _remember_source(source)
+            _route_to_running(argv)
+            return True
+        print("[chessreview] install: the installed exe is in use; staying here")
         return False
     except OSError as exc:
         print("[chessreview] install: could not move to %s: %s" % (target, exc))
@@ -128,12 +192,10 @@ def move_into_place(argv):
 
     print("[chessreview] install: moved to", target)
     if path_ok:
-        # Also remember it on disk: if the user closes the new copy before the
-        # old download is free, the next launch finishes the job.
         _remember_source(source)
     try:
         proc = subprocess.Popen(
-            [target] + list(argv), env=_child_env(source if path_ok else ""),
+            [target] + list(argv), env=_child_env(),
             close_fds=True, creationflags=DETACHED_PROCESS,
         )
     except OSError as exc:
@@ -163,65 +225,78 @@ def _remember_source(path):
     file = _cleanup_file()
     if not file:
         return
+    part = file + ".new"
     try:
-        with open(file, "w", encoding="utf-8") as fh:
+        # Replace, so the watcher in the other process never reads half a path.
+        with open(part, "w", encoding="utf-8") as fh:
             fh.write(path)
+        os.replace(part, file)
     except OSError:
-        pass
+        _remove_quiet(part)
 
 
-def _forget_source():
+def _forget_source(expected):
+    """Remove the marker, unless another process already replaced it."""
     file = _cleanup_file()
-    if file:
-        _remove_quiet(file)
-
-
-def consume_cleanup():
-    """Start removing the downloaded copy this installed exe replaced.
-
-    The path comes from the launcher, and from a small file written at move
-    time. The file covers a user who closes the new copy before the old one has
-    exited. Only a copy of this app that is not the installed exe is deleted, so
-    a stray variable or file cannot remove something else.
-    """
-    source = os.environ.pop(CLEANUP_ENV, None)
-    saved = ""
-    file = _cleanup_file()
-    if file and os.path.isfile(file):
-        try:
-            with open(file, encoding="utf-8") as fh:
-                saved = fh.read().strip()
-        except OSError:
-            saved = ""
-    paths = []
-    for value in (source, saved):
-        if not value:
-            continue
-        path = os.path.abspath(value)
-        if not _is_own_copy(path):
-            continue
-        if is_installed(path) or not os.path.isfile(path):
-            _forget_source()
-            continue
-        if path not in paths:
-            paths.append(path)
-    for path in paths:
-        threading.Thread(target=_delete_when_free, args=(path,), daemon=True).start()
-
-
-def _delete_when_free(path, seconds=60.0):
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            _forget_source()
-            return
-        except OSError:
-            # Still running, or a virus checker is reading it. Try again.
-            time.sleep(0.5)
-            continue
-        print("[chessreview] install: removed the downloaded copy", path)
-        _forget_source()
+    if not file:
         return
-    print("[chessreview] install: could not remove", path)
+    try:
+        with open(file, encoding="utf-8") as fh:
+            if fh.read().strip() != expected:
+                return
+    except OSError:
+        return
+    _remove_quiet(file)
+
+
+def cleanup_once():
+    """Try once to remove the download named by the move marker.
+
+    Only a copy of this app that is not the installed exe is deleted, so a stray
+    file cannot remove something else.
+    """
+    file = _cleanup_file()
+    if not file or not os.path.isfile(file):
+        return
+    try:
+        with open(file, encoding="utf-8") as fh:
+            source = fh.read().strip()
+    except OSError:
+        return
+    path = os.path.abspath(source)
+    if not _is_own_copy(path) or is_installed(path):
+        _forget_source(source)
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        _forget_source(source)
+        return
+    except OSError:
+        # Still running, or a virus checker is reading it. The next poll tries
+        # again; the file stays for a later launch if this process exits first.
+        return
+    print("[chessreview] install: removed the downloaded copy", path)
+    _forget_source(source)
+
+
+_WATCHER = {"started": False}
+
+
+def start_cleanup_watcher(interval=2.0):
+    """Keep checking the move marker for as long as the app is open.
+
+    A second download cannot replace a running exe. It writes the marker and
+    exits; this loop removes that download once Windows lets go of it. The same
+    loop also finishes a normal move if the first copy closed very quickly.
+    """
+    if _WATCHER["started"]:
+        return
+    _WATCHER["started"] = True
+
+    def loop():
+        while True:
+            cleanup_once()
+            time.sleep(interval)
+
+    threading.Thread(target=loop, daemon=True).start()

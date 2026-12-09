@@ -28,7 +28,9 @@ needs an internet connection.
 import base64
 import json
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -193,9 +195,9 @@ class Machine:
         self.name = name
         self.seed_old = seed_old
         self.root = Path(tempfile.mkdtemp(prefix="cr_vm_%s_" % name))
-        user = self.root / ("Rudrá's PC" if fancy_paths else "user")
-        self.local = user / "AppData" / "Local"
-        self.roaming = user / "AppData" / "Roaming"
+        self.user = self.root / ("Rudrá's PC" if fancy_paths else "user")
+        self.local = self.user / "AppData" / "Local"
+        self.roaming = self.user / "AppData" / "Roaming"
         self.downloads = self.root / ("Downloads folder" if fancy_paths else "Downloads")
         self.temp = self.root / "Temp"
         self.data = self.local / "ChessReview"
@@ -213,7 +215,7 @@ class Machine:
 
     def env(self):
         env = dict(os.environ)
-        for key in ("CHESSREVIEW_HOME", "CHESSREVIEW_NO_SETUP", "CHESSREVIEW_CLEANUP"):
+        for key in ("CHESSREVIEW_HOME", "CHESSREVIEW_NO_SETUP"):
             env.pop(key, None)
         for key in list(env):
             if key.startswith("_PYI") or key.startswith("_MEI"):
@@ -221,9 +223,10 @@ class Machine:
         env.update({
             "LOCALAPPDATA": str(self.local),
             "APPDATA": str(self.roaming),
-            "USERPROFILE": str(self.root / "user"),
+            "USERPROFILE": str(self.user),
             "TEMP": str(self.temp),
             "TMP": str(self.temp),
+            "CHESSREVIEW_TESTING": "1",
             "CHESSREVIEW_REG_ROOT": self.reg_root,
             "CHESSREVIEW_BROWSER_LOG": str(self.browser_log),
             "CHESSREVIEW_NO_UPDATE": "1",
@@ -349,6 +352,18 @@ class Machine:
 
         log = self.browser_log.read_text(encoding="utf-8")
         assert "/chesscom.html?auto=1" in log, "auto setup page not opened: %r" % log
+        def page_marked():
+            # close the handle, or the folder cannot be removed at the end
+            conn = sqlite3.connect(str(self.data / "chessreview.db"))
+            try:
+                row = conn.execute(
+                    "SELECT v FROM settings WHERE k='setup.browser'").fetchone()
+            finally:
+                conn.close()
+            return row and row[0] == "1"
+
+        assert wait_for(page_marked, 10, "the setup page marker"), \
+            "the setup page was not marked as shown"
 
         page = http_text(self.port, "/chesscom.html?auto=1")
         for label, needle in [
@@ -383,6 +398,31 @@ class Machine:
             25, "the app to take the link")
         assert state["openError"] or state["openGame"], state
 
+        # A download launched while the installed app is open must not start a
+        # second server or take over running.json. It hands over and removes
+        # itself, so the machine keeps one copy.
+        second = self.user / "Downloads 2"
+        second.mkdir(exist_ok=True)
+        extra = second / "ChessReview.exe"
+        shutil.copyfile(self.installed, extra)
+        running_before = (self.data / "running.json").read_text(encoding="utf-8")
+        duplicate = subprocess.Popen(
+            [str(extra), "--no-window"], env=self.env(),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW)
+        assert duplicate.wait(timeout=20) == 0, "the second download did not exit"
+        wait_for(lambda: not extra.exists(), 30,
+                 "the second download to be removed")
+        assert (self.data / "running.json").read_text(encoding="utf-8") == running_before, \
+            "the second download took over the hand-off file"
+        assert http_json(self.port, "/api/bootstrap").get("version"), \
+            "the installed app stopped answering"
+        found = [p for p in self.root.rglob("*.exe")
+                 if p.name.lower().startswith("chessreview")]
+        assert found == [self.installed], \
+            "expected one exe after a second launch, found %r" % found
+        print("    a second download handed over and removed itself")
+
         if live:
             before = state["openSeq"]
             link = "chessreview://open?url=" + urllib.parse.quote(
@@ -407,23 +447,44 @@ class Machine:
             edge_exe = find_edge()
             if edge_exe:
                 url = "http://127.0.0.1:%d/chesscom.html?auto=1" % self.port
-                # Edge dumps UTF-8. Letting Python decode with the console code
-                # page raises on the first curly quote in the DOM.
-                dump = subprocess.run(
-                    [str(edge_exe), "--headless=new", "--disable-gpu", "--no-first-run",
-                     "--virtual-time-budget=3000",
-                     "--user-data-dir=" + str(self.edge_profile), "--dump-dom", url],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=90)
-                assert dump.returncode == 0, "headless Edge failed: %s" % dump.stderr[-500:]
-                # Check the filled-in text, not the script source that contains
-                # the same browser names and status words.
-                for needle in ('id="browserName">Microsoft Edge<',
-                               'id="browserLine">Microsoft Edge<',
-                               'id="linkPill" class="pill good">On<'):
-                    assert needle in dump.stdout, \
-                        "headless Edge did not render %s" % needle
-                print("    headless Edge rendered the page in the right browser mode")
+                chrome = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                          "Chrome/131.0.0.0 Safari/537.36")
+                firefox = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
+                           "Gecko/20100101 Firefox/133.0")
+                cases = [
+                    (None, "Microsoft Edge", STORE_IDS["edge"]),
+                    (chrome, "Chrome", STORE_IDS["chrome"]),
+                    (firefox, "Firefox", STORE_IDS["firefox"]),
+                    (chrome + " OPR/116.0.0.0", "Opera", STORE_IDS["opera"]),
+                    (chrome + " Vivaldi/6.8.3381.48", "Vivaldi", STORE_IDS["chrome"]),
+                ]
+                for index, (ua, name, store) in enumerate(cases):
+                    args = [str(edge_exe), "--headless=new", "--disable-gpu",
+                            "--no-first-run", "--virtual-time-budget=3000",
+                            "--user-data-dir=" + str(self.edge_profile / str(index))]
+                    if ua:
+                        args.append("--user-agent=" + ua)
+                    args += ["--dump-dom", url]
+                    # Edge dumps UTF-8. Letting Python decode with the console
+                    # code page raises on the first curly quote in the DOM.
+                    dump = subprocess.run(
+                        args, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=90)
+                    assert dump.returncode == 0, \
+                        "headless Edge failed for %s: %s" % (name, dump.stderr[-500:])
+                    # Check the filled-in text, not the script source that
+                    # contains the same browser names and status words.
+                    assert 'id="browserName">%s<' % name in dump.stdout, \
+                        "headless Edge rendered the wrong browser for %s" % name
+                    assert 'id="linkPill" class="pill good">On<' in dump.stdout, \
+                        "the page did not read the link status for %s" % name
+                    tag = re.search(r'<a[^>]*id="tampermonkey"[^>]*>', dump.stdout)
+                    assert tag, "the page has no Tampermonkey button for %s" % name
+                    href = re.search(r'href="([^"]+)"', tag.group(0))
+                    assert href and store in href.group(1), \
+                        "wrong store for %s: %r" % (name, href and href.group(1))
+                print("    headless Edge picked the right store for all five browsers")
 
         return True
 

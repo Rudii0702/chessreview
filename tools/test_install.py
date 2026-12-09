@@ -75,7 +75,8 @@ def check_browser_log():
             assert install.open_browser("http://127.0.0.1:9/chesscom.html?auto=1") is True
             with open(path, encoding="utf-8") as fh:
                 assert fh.read().strip() == "http://127.0.0.1:9/chesscom.html?auto=1"
-        with_env(install.BROWSER_LOG_ENV, path, run)
+        with_env("CHESSREVIEW_TESTING", "1",
+                 lambda: with_env(install.BROWSER_LOG_ENV, path, run))
     finally:
         import shutil
 
@@ -85,18 +86,44 @@ def check_browser_log():
 
 def check_cleanup_guard():
     folder = tempfile.mkdtemp(prefix="cr_clean_")
+    home = tempfile.mkdtemp(prefix="cr_home_")
     keep = os.path.join(folder, "notes.txt")
     with open(keep, "w", encoding="utf-8") as fh:
         fh.write("keep me")
+    with open(os.path.join(home, "move-source.txt"), "w", encoding="utf-8") as fh:
+        fh.write(keep)
     try:
-        with_env(install.CLEANUP_ENV, keep, install.consume_cleanup)
-        time.sleep(0.4)
+        with_env("CHESSREVIEW_HOME", home, install.cleanup_once)
         assert os.path.isfile(keep), "a non-ChessReview file was deleted"
+        assert not os.path.exists(os.path.join(home, "move-source.txt")), \
+            "a stale cleanup marker was left behind"
     finally:
         import shutil
 
         shutil.rmtree(folder, ignore_errors=True)
-    print("ok  the cleanup variable cannot delete an unrelated file")
+        shutil.rmtree(home, ignore_errors=True)
+    print("ok  the cleanup file cannot delete an unrelated file")
+
+
+def check_cleanup_positive():
+    folder = tempfile.mkdtemp(prefix="cr_clean_")
+    home = tempfile.mkdtemp(prefix="cr_home_")
+    source = os.path.join(folder, "ChessReview.exe")
+    with open(source, "wb") as fh:
+        fh.write(b"old copy")
+    with open(os.path.join(home, "move-source.txt"), "w", encoding="utf-8") as fh:
+        fh.write(source)
+    try:
+        with_env("CHESSREVIEW_HOME", home, install.cleanup_once)
+        assert not os.path.exists(source), "the marked download was not removed"
+        assert not os.path.exists(os.path.join(home, "move-source.txt")), \
+            "the marker was left behind"
+    finally:
+        import shutil
+
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
+    print("ok  a marked download is removed and the marker is cleared")
 
 
 def check_registry_seam():
@@ -104,11 +131,18 @@ def check_registry_seam():
         expected = (r"Software\ChessReview\Sim\unit" +
                     r"\Software\Classes\chessreview")
         assert protocol._key() == expected, protocol._key()
-    with_env("CHESSREVIEW_REG_ROOT", r"Software\ChessReview\Sim\unit", run)
-    with_env("CHESSREVIEW_REG_ROOT", None,
-             lambda: (protocol._key() == r"Software\Classes\chessreview") or
-             (_ for _ in ()).throw(AssertionError(protocol._key())))
-    print("ok  a test can move the HKCU link into its own subtree")
+
+    with_env("CHESSREVIEW_TESTING", "1",
+             lambda: with_env("CHESSREVIEW_REG_ROOT",
+                              r"Software\ChessReview\Sim\unit", run))
+
+    def stray():
+        assert protocol._key() == r"Software\Classes\chessreview", protocol._key()
+
+    with_env("CHESSREVIEW_TESTING", None,
+             lambda: with_env("CHESSREVIEW_REG_ROOT",
+                              r"Software\ChessReview\Sim\unit", stray))
+    print("ok  a test can move the HKCU link, and a stray variable cannot")
 
 
 def check_dev_protocol_status():
@@ -134,6 +168,7 @@ if __name__ == "__main__":
     check_dev_does_not_move()
     check_browser_log()
     check_cleanup_guard()
+    check_cleanup_positive()
     check_registry_seam()
     check_dev_protocol_status()
     print("all install checks passed")

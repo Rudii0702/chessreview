@@ -25,7 +25,9 @@ SETTING = "chesscom.open"
 
 def _key():
     """The association key. A test can move it under its own HKCU subtree."""
-    root = (os.environ.get("CHESSREVIEW_REG_ROOT") or "").strip("\\")
+    root = ""
+    if os.environ.get("CHESSREVIEW_TESTING") == "1":
+        root = (os.environ.get("CHESSREVIEW_REG_ROOT") or "").strip("\\")
     return root + "\\" + KEY if root else KEY
 
 

@@ -536,9 +536,12 @@ class Handler(BaseHTTPRequestHandler):
                 # The app window is not a browser, so the one-time userscript
                 # setup opens where the extension actually lives. A game link
                 # proves this part is already done; open the short auto page.
-                url = "http://127.0.0.1:%d/chesscom.html?auto=1" % (
-                    self.server.server_address[1])
+                url = install.setup_url(self.server.server_address[1])
                 opened = install.open_browser(url)
+                if opened:
+                    # Mark the page as shown, so the first-launch thread does
+                    # not open the same page a second time.
+                    store.set_setting("setup.browser", "1")
                 return self._json(200, {"opened": opened, "url": url, "link": link})
             if path == "/api/sync":
                 site = body.get("site")

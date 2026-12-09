@@ -241,8 +241,11 @@ def _first_run_browser(port, pending=False):
         # this launch cannot race a remove of the link.
         protocol.apply()
         time.sleep(2.5)  # let the app window appear first
-        url = "http://127.0.0.1:%d/chesscom.html?auto=1" % port
-        if install.open_browser(url):
+        # The Setup button can be pressed during the sleep. It marks the page
+        # as shown, and a second tab would only be noise.
+        if store.get_setting("setup.browser"):
+            return
+        if install.open_browser(install.setup_url(port)):
             store.set_setting("setup.browser", "1")
             print("[chessreview] opened the browser setup page")
     except Exception:  # noqa: BLE001 - setup must never stop the app
@@ -278,9 +281,9 @@ def main(argv):
     timing.mark("python started")
     # A copy in Downloads is one cleanup away from vanishing. Move it into the
     # per-user program folder before anything else, then let that copy run.
-    install.consume_cleanup()
+    install.start_cleanup_watcher()
     if install.move_into_place(argv):
-        print("[chessreview] started the copy in", install.installed_exe())
+        print("[chessreview] the installed copy has this launch")
         return
 
     headless = "--no-window" in argv
@@ -318,7 +321,7 @@ def main(argv):
     setup_pending = bool(
         FROZEN and install.is_installed() and not link
         and os.environ.get("CHESSREVIEW_NO_SETUP") != "1"
-        and not store.get_setting("setup.browser"))
+        and not store.get_setting("setup.browser"))  # the page was shown before
     if setup_pending:
         store.set_setting(protocol.SETTING, "1")
 
