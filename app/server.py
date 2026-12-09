@@ -276,7 +276,7 @@ def _open_state():
         return dict(OPEN)
 
 
-def _open_worker(link):
+def _open_worker(link, sample=False):
     import opener
 
     # The browser started this hand-off, so the window can come forward while
@@ -286,8 +286,10 @@ def _open_worker(link):
         game = opener.fetch(link, username=_settings().get("chesscom") or "")
         store.upsert_games([game])
         # A real game from the browser proves the button or bookmark works, so
-        # the setup page does not need its one reminder.
-        store.set_setting("setup.done", "1")
+        # the setup page does not need its one reminder. The setup page's own
+        # sample game proves the link, not the button, so it does not count.
+        if not sample:
+            store.set_setting("setup.done", "1")
         _bump_open(game["id"])
         print("[chessreview] opened from link:", game["id"])
     except Exception as exc:  # noqa: BLE001 - the UI shows the reason
@@ -301,11 +303,15 @@ def start_open(link):
     import opener
 
     try:
-        opener.parse(link)
+        target = opener.parse(link)
     except Exception as exc:  # noqa: BLE001
         _bump_open("", str(exc))
         return False, str(exc)
-    threading.Thread(target=_open_worker, args=(link,), daemon=True).start()
+    # The setup page's Test the link button opens game 42. It proves the
+    # Windows link, not that the button is installed, so it must not cancel
+    # the one setup reminder.
+    sample = target.get("site") == "chesscom" and target.get("id") == "42"
+    threading.Thread(target=_open_worker, args=(link, sample), daemon=True).start()
     return True, ""
 
 

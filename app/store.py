@@ -268,3 +268,25 @@ def set_setting(key, value):
         conn.commit()
     finally:
         conn.close()
+
+
+def claim_setting(key, value="1"):
+    """Set a setting only when it is empty. True when this call set it.
+
+    Two launches can start together. The UPDATE is one statement, so only one
+    of them wins the claim and only one opens the setup page.
+    """
+    init()
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "UPDATE settings SET v=? WHERE k=? AND (v IS NULL OR v='')",
+            (str(value), key))
+        if cur.rowcount == 0:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO settings (k, v) VALUES (?,?)",
+                (key, str(value)))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()

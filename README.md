@@ -31,7 +31,7 @@ shortcut and the `chessreview:` link always name the installed copy, and an
 update replaces it in place.
 
 That first launch also turns the Windows link on and opens the chess.com setup
-page in your browser. It is a one-time page, explained below.
+page in your browser. It is a one-time setup, explained below.
 
 ## Updates
 
@@ -49,8 +49,10 @@ through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
 &mdash; and there is a bookmark that works in any browser with no extension.
 
 1. On a new install the setup page opens by itself on the first launch. If you
-   close it before you install the button, the next launch opens it one more
-   time; that is the only reminder. After that, open it from **Accounts &
+   close it before you install the button, the next normal launch (not one
+   started by a chess.com link) opens it one more time; that is the only
+   reminder. Opening a game from chess.com, with the button or the bookmark,
+   counts as finished and cancels it. After that, open it from **Accounts &
    settings**: fill in your chess.com username, then click **Set up the
    chess.com button**. This saves your username and turns the Windows
    `chessreview:` link on in one step. The line under **Set up** shows whether

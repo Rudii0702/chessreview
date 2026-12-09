@@ -253,15 +253,19 @@ def _first_run_browser(port, pending=False, reminder=False):
         # A game opened from a link during the sleep proves the browser side.
         if store.get_setting("setup.done"):
             return
-        if reminder and store.get_setting("setup.reminder"):
+        # Claim the one open in the database. Two launches that start together
+        # both get here; only the claim that wins opens a tab.
+        claim = "setup.reminder" if reminder else "setup.browser"
+        if not store.claim_setting(claim):
             return
         if install.open_browser(install.setup_url(port)):
-            store.set_setting("setup.browser", "1")
             if reminder:
-                store.set_setting("setup.reminder", "1")
                 print("[chessreview] opened the browser setup page again")
             else:
                 print("[chessreview] opened the browser setup page")
+        else:
+            # No browser opened: give the claim back, so a later launch tries.
+            store.set_setting(claim, "")
     except Exception:  # noqa: BLE001 - setup must never stop the app
         traceback.print_exc()
 

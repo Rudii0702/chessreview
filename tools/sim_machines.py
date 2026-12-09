@@ -294,6 +294,14 @@ class Machine:
         wait_for(lambda: not (self.data / "running.json").exists(), 20,
                  "running.json to go away")
 
+    def setting(self, key):
+        conn = sqlite3.connect(str(self.data / "chessreview.db"))
+        try:
+            row = conn.execute("SELECT v FROM settings WHERE k=?", (key,)).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else ""
+
     def log(self):
         path = self.data / "chessreview.log"
         try:
@@ -411,21 +419,6 @@ class Machine:
         assert len(self.browser_log.read_text(encoding="utf-8").splitlines()) >= 2, \
             "the setup button did not open the browser again"
 
-        # Closing the page without installing the button brings it back once on
-        # a later launch, and never again.
-        self.quit_app()
-        lines = len(self.browser_log.read_text(encoding="utf-8").splitlines())
-        self.start_installed()
-        wait_for(lambda: len(self.browser_log.read_text(encoding="utf-8").splitlines()) > lines,
-                 40, "the setup page to come back once")
-        self.quit_app()
-        lines = len(self.browser_log.read_text(encoding="utf-8").splitlines())
-        self.start_installed()
-        time.sleep(6)
-        assert len(self.browser_log.read_text(encoding="utf-8").splitlines()) == lines, \
-            "the setup page came back more than once"
-        print("    the setup page came back once, then stayed closed")
-
         before = http_post(self.port, "/api/ping", {})["openSeq"]
         link = "chessreview://open?url=" + urllib.parse.quote(
             "https://www.chess.com/game/live/42", safe="")
@@ -439,6 +432,27 @@ class Machine:
                 http_post(self.port, "/api/ping", {})),
             25, "the app to take the link")
         assert state["openError"] or state["openGame"], state
+
+        if not live:
+            # Closing the page without installing the button brings it back
+            # once on a later launch, and never again.
+            self.quit_app()
+            lines = len(self.browser_log.read_text(encoding="utf-8").splitlines())
+            self.start_installed()
+            wait_for(lambda: len(self.browser_log.read_text(encoding="utf-8").splitlines())
+                     > lines, 40, "the setup page to come back once")
+            assert self.setting("setup.reminder") == "1", \
+                "the reminder was not recorded"
+            wait_for(lambda: "opened the browser setup page again" in self.log(), 10,
+                     "the reminder log line")
+            self.quit_app()
+            lines = len(self.browser_log.read_text(encoding="utf-8").splitlines())
+            self.start_installed()
+            time.sleep(6)
+            assert len(self.browser_log.read_text(encoding="utf-8").splitlines()) == lines, \
+                "the setup page came back more than once"
+            assert self.setting("setup.reminder") == "1", "the reminder marker was lost"
+            print("    the setup page came back once, then stayed closed")
 
         # A download launched while the installed app is open must not start a
         # second server or take over running.json. It hands over and removes
@@ -484,6 +498,17 @@ class Machine:
             print("    real game: %s v %s, %d moves" % (
                 game.get("white"), game.get("black"),
                 (game.get("pgn") or "").count(".")))
+            # A real game from the browser proves the setup; a later plain
+            # launch must not show the page.
+            self.quit_app()
+            lines = len(self.browser_log.read_text(encoding="utf-8").splitlines())
+            self.start_installed()
+            time.sleep(6)
+            assert len(self.browser_log.read_text(encoding="utf-8").splitlines()) == lines, \
+                "the setup page came back after a real game link"
+            assert self.setting("setup.done") == "1", \
+                "a real game did not mark setup done"
+            print("    a real game link cancelled the reminder")
 
         if edge:
             edge_exe = find_edge()
