@@ -512,6 +512,11 @@ def main(argv):
         Machine("spaces-unicode", fancy_paths=True),
     ]
     if only:
+        # A Machine makes its temp folder in the constructor, so drop the
+        # folders of the machines this run will not use.
+        for machine in machines:
+            if machine.name != only:
+                shutil.rmtree(machine.root, ignore_errors=True)
         machines = [machine for machine in machines if machine.name == only]
         if not machines:
             print("Unknown machine %r. Choose fresh-edge, old-link or spaces-unicode." % only)
