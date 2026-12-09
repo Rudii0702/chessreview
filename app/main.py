@@ -224,30 +224,44 @@ def _background_setup():
         traceback.print_exc()
 
 
-def _first_run_browser(port, pending=False):
+def _first_run_browser(port, pending=False, reminder=False):
     """Open the one-time browser setup after a fresh install.
 
     The app can turn the Windows link on and open this page, but a browser will
     not let a page install an extension for you: the last Add and Install clicks
     belong to the person using the browser. Doing everything else here leaves
     one short, guided page instead of a hunt through settings.
+
+    A page closed before the button was installed comes back once, on a later
+    launch. `reminder` marks that second and final open.
     """
     if not pending:
         return
     try:
+        import server
         import store
 
         # The setting was turned on before the other setup thread started, so
         # this launch cannot race a remove of the link.
         protocol.apply()
+        started = time.time()
         time.sleep(2.5)  # let the app window appear first
-        # The Setup button can be pressed during the sleep. It marks the page
-        # as shown, and a second tab would only be noise.
-        if store.get_setting("setup.browser"):
+        # The Setup button can be pressed during the sleep. It opens the page
+        # itself, so a second tab would only be noise.
+        if server.SETUP_OPENED["t"] >= started:
+            return
+        # A game opened from a link during the sleep proves the browser side.
+        if store.get_setting("setup.done"):
+            return
+        if reminder and store.get_setting("setup.reminder"):
             return
         if install.open_browser(install.setup_url(port)):
             store.set_setting("setup.browser", "1")
-            print("[chessreview] opened the browser setup page")
+            if reminder:
+                store.set_setting("setup.reminder", "1")
+                print("[chessreview] opened the browser setup page again")
+            else:
+                print("[chessreview] opened the browser setup page")
     except Exception:  # noqa: BLE001 - setup must never stop the app
         traceback.print_exc()
 
@@ -315,13 +329,16 @@ def main(argv):
     protocol.write_running(port)
 
     # A game opened by a link proves the browser side already works; only a
-    # plain first launch asks for the one-time setup. Turn the link on here,
-    # before the background thread that mirrors the setting, so neither can
-    # race the other into leaving it off.
+    # plain launch asks for the one-time setup. Turn the link on here, before
+    # the background thread that mirrors the setting, so neither can race the
+    # other into leaving it off.
+    setup_shown = store.get_setting("setup.browser")
     setup_pending = bool(
         FROZEN and install.is_installed() and not link
         and os.environ.get("CHESSREVIEW_NO_SETUP") != "1"
-        and not store.get_setting("setup.browser"))  # the page was shown before
+        and not store.get_setting("setup.done")
+        # the first show, or the one reminder after a page closed too early
+        and (not setup_shown or not store.get_setting("setup.reminder")))
     if setup_pending:
         store.set_setting(protocol.SETTING, "1")
 
@@ -332,7 +349,8 @@ def main(argv):
     # Pull games in on launch, then keep watching for games finished while the
     # app is open so they can be reviewed straight away.
     server.start_autosync()
-    threading.Thread(target=_first_run_browser, args=(port, setup_pending),
+    threading.Thread(target=_first_run_browser,
+                     args=(port, setup_pending, bool(setup_shown)),
                      daemon=True).start()
 
     if headless:

@@ -49,12 +49,13 @@ through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
 &mdash; and there is a bookmark that works in any browser with no extension.
 
 1. On a new install the setup page opens by itself on the first launch. If you
-   close it before you finish, open it again from **Accounts & settings**: fill
-   in your chess.com username, then click **Set up the chess.com button**. This
-   saves your username and turns the Windows `chessreview:` link on in one step.
-   The line under **Set up** shows whether Windows can open ChessReview. Do this
-   in the browser you actually play chess.com in &mdash; the setup page opens in
-   your default browser.
+   close it before you install the button, the next launch opens it one more
+   time; that is the only reminder. After that, open it from **Accounts &
+   settings**: fill in your chess.com username, then click **Set up the
+   chess.com button**. This saves your username and turns the Windows
+   `chessreview:` link on in one step. The line under **Set up** shows whether
+   Windows can open ChessReview. Do this in the browser you actually play
+   chess.com in &mdash; the setup page opens in your default browser.
 2. The setup page opens in your browser. Either:
    - **Automatic button (recommended):** install the free Tampermonkey
      extension and the ChessReview script. In Chrome, Edge, Brave, Opera and

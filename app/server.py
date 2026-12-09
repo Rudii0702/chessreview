@@ -259,6 +259,10 @@ def _run_job(job_id, game_id, depth, engine_path):
 OPEN = {"seq": 0, "id": "", "error": ""}
 OPEN_LOCK = threading.Lock()
 
+# When the Setup button opens the page, the first-launch thread must not open a
+# second tab. Both run in this process, so a timestamp is enough.
+SETUP_OPENED = {"t": 0.0}
+
 
 def _bump_open(game_id="", error=""):
     with OPEN_LOCK:
@@ -281,6 +285,9 @@ def _open_worker(link):
     try:
         game = opener.fetch(link, username=_settings().get("chesscom") or "")
         store.upsert_games([game])
+        # A real game from the browser proves the button or bookmark works, so
+        # the setup page does not need its one reminder.
+        store.set_setting("setup.done", "1")
         _bump_open(game["id"])
         print("[chessreview] opened from link:", game["id"])
     except Exception as exc:  # noqa: BLE001 - the UI shows the reason
@@ -539,8 +546,9 @@ class Handler(BaseHTTPRequestHandler):
                 url = install.setup_url(self.server.server_address[1])
                 opened = install.open_browser(url)
                 if opened:
-                    # Mark the page as shown, so the first-launch thread does
-                    # not open the same page a second time.
+                    # Mark the page as shown, and tell the first-launch thread
+                    # that a second tab would only be noise.
+                    SETUP_OPENED["t"] = time.time()
                     store.set_setting("setup.browser", "1")
                 return self._json(200, {"opened": opened, "url": url, "link": link})
             if path == "/api/sync":
