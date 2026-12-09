@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # needs at launch, and nothing it only needs once a game is reviewed or synced.
 # `analyze` and `sync` pull in chess, the engine client and the opening book, so
 # they are imported inside the handlers that use them instead.
+import install
 import labels
 import protocol
 import store
@@ -533,14 +534,11 @@ class Handler(BaseHTTPRequestHandler):
                 store.set_setting(protocol.SETTING, "1")
                 link = protocol.apply()
                 # The app window is not a browser, so the one-time userscript
-                # setup opens where the extension actually lives.
-                url = "http://127.0.0.1:%d/chesscom.html" % self.server.server_address[1]
-                try:
-                    import webbrowser
-
-                    opened = bool(webbrowser.open(url))
-                except Exception:  # noqa: BLE001
-                    opened = False
+                # setup opens where the extension actually lives. A game link
+                # proves this part is already done; open the short auto page.
+                url = "http://127.0.0.1:%d/chesscom.html?auto=1" % (
+                    self.server.server_address[1])
+                opened = install.open_browser(url)
                 return self._json(200, {"opened": opened, "url": url, "link": link})
             if path == "/api/sync":
                 site = body.get("site")

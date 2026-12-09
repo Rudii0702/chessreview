@@ -5,6 +5,7 @@ is a single self-contained window rather than a browser page. If WebView2 is
 missing it falls back to an Edge app window, where a UI heartbeat decides when
 the app should close.
 """
+import base64
 import os
 import shutil
 import subprocess
@@ -17,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import protocol  # noqa: E402 - after the path fix so it imports from the bundle
+import install  # noqa: E402 - after the path fix so it imports from the bundle
+import protocol  # noqa: E402
 import timing  # noqa: E402
 import update  # noqa: E402
 
@@ -41,6 +43,12 @@ def setup_logging(force_console=False):
         sys.stderr = fh
     except Exception:  # noqa: BLE001
         pass
+    # A windowed build has no console. Every status print after this point must
+    # not fail just because the log file could not be opened.
+    if sys.stdout is None or sys.stderr is None:
+        sink = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = sys.stdout or sink
+        sys.stderr = sys.stderr or sink
 
 
 def find_edge():
@@ -185,10 +193,14 @@ def _start_menu_shortcut():
         "$s.Description = 'ChessReview - chess.com and lichess game review';"
         "$s.Save()"
     ) % (quote(lnk), quote(exe), quote(os.path.dirname(exe)), quote(exe))
+    # -EncodedCommand passes the script as UTF-16. A -Command argument goes
+    # through the console code page, which turns a name like "Rudrá" in the
+    # user's folder into different characters and leaves a broken shortcut.
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     try:
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-             "-Command", script],
+             "-EncodedCommand", encoded],
             capture_output=True, timeout=25, creationflags=0x08000000, check=True,
         )
         with open(marker, "w", encoding="utf-8") as fh:
@@ -200,10 +212,40 @@ def _start_menu_shortcut():
 
 def _background_setup():
     """Start-menu shortcut and the chess.com link, away from startup."""
+    if FROZEN and not install.is_installed():
+        # A download that could not replace a running installed copy must not
+        # take the shortcut and the link away from the copy already in place.
+        print("[chessreview] not the installed copy; leaving the link alone")
+        return
     _start_menu_shortcut()
     try:
         print("[chessreview] chess.com link:", protocol.apply())
     except Exception:  # noqa: BLE001 - a broken link must not stop the app
+        traceback.print_exc()
+
+
+def _first_run_browser(port, pending=False):
+    """Open the one-time browser setup after a fresh install.
+
+    The app can turn the Windows link on and open this page, but a browser will
+    not let a page install an extension for you: the last Add and Install clicks
+    belong to the person using the browser. Doing everything else here leaves
+    one short, guided page instead of a hunt through settings.
+    """
+    if not pending:
+        return
+    try:
+        import store
+
+        # The setting was turned on before the other setup thread started, so
+        # this launch cannot race a remove of the link.
+        protocol.apply()
+        time.sleep(2.5)  # let the app window appear first
+        url = "http://127.0.0.1:%d/chesscom.html?auto=1" % port
+        if install.open_browser(url):
+            store.set_setting("setup.browser", "1")
+            print("[chessreview] opened the browser setup page")
+    except Exception:  # noqa: BLE001 - setup must never stop the app
         traceback.print_exc()
 
 
@@ -234,6 +276,13 @@ def main(argv):
     # Printed after logging exists (a windowed build has no stdout), but measured
     # from the launcher's clock, so this line shows the one-file unpack cost.
     timing.mark("python started")
+    # A copy in Downloads is one cleanup away from vanishing. Move it into the
+    # per-user program folder before anything else, then let that copy run.
+    install.consume_cleanup()
+    if install.move_into_place(argv):
+        print("[chessreview] started the copy in", install.installed_exe())
+        return
+
     headless = "--no-window" in argv
     try:
         port = int(_arg_value(argv, "--port", 0))
@@ -262,6 +311,17 @@ def main(argv):
     print("[chessreview] listening on", url)
     protocol.write_running(port)
 
+    # A game opened by a link proves the browser side already works; only a
+    # plain first launch asks for the one-time setup. Turn the link on here,
+    # before the background thread that mirrors the setting, so neither can
+    # race the other into leaving it off.
+    setup_pending = bool(
+        FROZEN and install.is_installed() and not link
+        and os.environ.get("CHESSREVIEW_NO_SETUP") != "1"
+        and not store.get_setting("setup.browser"))
+    if setup_pending:
+        store.set_setting(protocol.SETTING, "1")
+
     threading.Thread(target=_auto_update, daemon=True).start()
     threading.Thread(target=_background_setup, daemon=True).start()
     if link:
@@ -269,6 +329,8 @@ def main(argv):
     # Pull games in on launch, then keep watching for games finished while the
     # app is open so they can be reviewed straight away.
     server.start_autosync()
+    threading.Thread(target=_first_run_browser, args=(port, setup_pending),
+                     daemon=True).start()
 
     if headless:
         print("[chessreview] headless mode: open the URL above. Ctrl+C to stop.")

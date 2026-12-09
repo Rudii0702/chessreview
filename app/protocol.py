@@ -23,6 +23,12 @@ KEY = r"Software\Classes\chessreview"
 SETTING = "chesscom.open"
 
 
+def _key():
+    """The association key. A test can move it under its own HKCU subtree."""
+    root = (os.environ.get("CHESSREVIEW_REG_ROOT") or "").strip("\\")
+    return root + "\\" + KEY if root else KEY
+
+
 def link_from_argv(argv):
     """The chessreview: link Windows passed us, if any."""
     for arg in argv or ():
@@ -175,7 +181,8 @@ def command_for(exe):
 
 def _read_command():
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY + r"\shell\open\command") as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            _key() + r"\shell\open\command") as key:
             return str(winreg.QueryValueEx(key, "")[0] or "")
     except OSError:
         return ""
@@ -191,10 +198,10 @@ def _notify_shell():
 
 
 def _install(exe):
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_WRITE) as key:
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _key(), 0, winreg.KEY_WRITE) as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:ChessReview game")
         winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY + r"\shell\open\command",
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _key() + r"\shell\open\command",
                             0, winreg.KEY_WRITE) as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command_for(exe))
     _notify_shell()
@@ -222,7 +229,7 @@ def _delete_tree(path):
 
 
 def _remove():
-    _delete_tree(KEY)
+    _delete_tree(_key())
     _notify_shell()
 
 
@@ -236,10 +243,11 @@ def registered():
 def status():
     """The link's current state for the UI, without changing anything."""
     enabled = store.get_setting(SETTING, "0") == "1"
+    exe = os.path.abspath(sys.executable)
     if not getattr(sys, "frozen", False):
-        return {"enabled": enabled, "registered": False,
+        return {"enabled": enabled, "registered": False, "exe": exe,
                 "error": "Only the installed app can register the chessreview: link."}
-    return {"enabled": enabled, "registered": registered(), "error": ""}
+    return {"enabled": enabled, "registered": registered(), "exe": exe, "error": ""}
 
 
 def apply():
@@ -250,13 +258,13 @@ def apply():
     removes it.
     """
     enabled = store.get_setting(SETTING, "0") == "1"
+    exe = os.path.abspath(sys.executable)
     if not getattr(sys, "frozen", False):
         # Nothing to do while the setting is off; only warn when the user asks
         # for the link and this copy of the app cannot register it.
-        return {"enabled": enabled, "registered": False,
+        return {"enabled": enabled, "registered": False, "exe": exe,
                 "error": ("Only the installed app can register the chessreview: link."
                           if enabled else "")}
-    exe = os.path.abspath(sys.executable)
     try:
         current = _read_command()
         if enabled and current != command_for(exe):
@@ -264,6 +272,6 @@ def apply():
         elif not enabled and current:
             _remove()
     except OSError as exc:
-        return {"enabled": enabled, "registered": False,
+        return {"enabled": enabled, "registered": False, "exe": exe,
                 "error": "Could not update the Windows link: %s" % exc}
-    return {"enabled": enabled, "registered": registered(), "error": ""}
+    return {"enabled": enabled, "registered": registered(), "exe": exe, "error": ""}
