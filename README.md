@@ -8,6 +8,19 @@ line move by move on the board.
 Everything happens on your machine. Nothing is uploaded anywhere; the only network
 traffic is fetching your public games from chess.com and lichess.
 
+## Try another move during a review
+
+After a game is analyzed, drag a piece on the board &mdash; or click it and then
+click its destination &mdash; to play a different move for either player. Legal
+squares are marked. ChessReview evaluates the move with Stockfish at the review's
+depth, gives it the same label as the game's moves, and shows the evaluation, the
+best reply and the engine's continuation. You can keep playing moves in the
+variation, undo the last move, or press **Back to game**. Promotions ask which
+piece you want.
+
+Trying moves is temporary. It never changes the saved review, accuracy, graph or
+move list.
+
 ## Download
 
 Grab `ChessReview.exe` from the [latest release](../../releases/latest) and run it.

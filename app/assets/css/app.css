@@ -796,6 +796,83 @@ select:disabled { opacity: .55; }
 .btn { transition: background .14s ease, border-color .14s ease, box-shadow .14s ease, transform .06s ease; }
 .btn.primary:hover { box-shadow: 0 2px 8px rgba(129, 182, 76, .35); }
 
+/* ---------------------------------------------------------------- try another move */
+
+.board.can-move { cursor: grab; }
+.board.dragging, .board.dragging * { cursor: grabbing; }
+.sq.selected { box-shadow: inset 0 0 0 100px rgba(255, 235, 90, .52); }
+.sq.target::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24%;
+  height: 24%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(20, 20, 16, .28);
+  pointer-events: none;
+}
+.sq.capture::after {
+  content: '';
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  border: 5px solid rgba(20, 20, 16, .26);
+  pointer-events: none;
+}
+.piece.dragging {
+  transition: none !important;
+  z-index: 8;
+  filter: drop-shadow(0 5px 6px rgba(0, 0, 0, .35));
+}
+.promotion-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(20, 18, 16, .45);
+}
+.promo-btn {
+  width: 15%;
+  aspect-ratio: 1;
+  padding: 5%;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+.promo-btn:hover { border-color: var(--green); background: var(--green-soft); }
+.promo-btn img { width: 100%; height: 100%; display: block; }
+
+.controls.variation-bar { gap: 6px; min-width: 0; }
+.variation-tag {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: .7px;
+  text-transform: uppercase;
+  color: #fff;
+  background: var(--great);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+.variation-moves {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.controls.variation-bar .btn.small { flex: 0 0 auto; padding: 4px 8px; }
+.controls.variation-bar .btn:disabled { opacity: .5; cursor: default; }
+
 /* ---------------------------------------------------------------- chess.com shell */
 
 /* Top bar: flatter and darker, wordmark tighter. */

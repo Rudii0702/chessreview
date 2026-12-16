@@ -27,7 +27,12 @@ const state = {
   showBest: false, showDetail: false, step: null, lineFens: null,
   pieceEls: new Map(), sqEls: {}, busy: false, syncSeq: null, openSeq: null, pendingOpen: null,
   opening: null,
+  variation: null, variationBusy: false, variationSeq: 0,
+  selectedSq: null, legal: null, press: null, pendingPromotion: null,
 };
+
+const legalCache = new Map();
+const legalPending = new Map();
 
 // ------------------------------------------------------------------ api
 
@@ -179,8 +184,34 @@ function renderPieces(fen, animFrom, animTo) {
   }
 }
 
+function paintSelection() {
+  if (state.selectedSq === null || !state.legal) return;
+  if (state.legal.fen !== currentPositionFen()) return;
+  if (state.sqEls[state.selectedSq]) state.sqEls[state.selectedSq].classList.add('selected');
+  const seen = new Set();
+  state.legal.moves.forEach((m) => {
+    if (sqFromName(m.from) !== state.selectedSq) return;
+    const to = sqFromName(m.to);
+    if (seen.has(to)) return;
+    seen.add(to);
+    if (state.sqEls[to]) state.sqEls[to].classList.add(m.capture ? 'capture' : 'target');
+  });
+}
+
 function highlight() {
-  Object.values(state.sqEls).forEach((el) => el.classList.remove('last', 'best', 'step'));
+  Object.values(state.sqEls).forEach((el) =>
+    el.classList.remove('last', 'best', 'step', 'selected', 'target', 'capture'));
+  if (state.variation) {
+    const moves = state.variation.moves;
+    const res = moves[moves.length - 1];
+    if (res) {
+      const from = sqFromName(res.uci.slice(0, 2));
+      const to = sqFromName(res.uci.slice(2, 4));
+      [from, to].forEach((sq) => { if (state.sqEls[sq]) state.sqEls[sq].classList.add('last'); });
+    }
+    paintSelection();
+    return;
+  }
   const step = currentStep();
   if (step && step.uci) {
     // Walking the engine line: the board shows that position, so only the
@@ -190,9 +221,9 @@ function highlight() {
     [sFrom, sTo].forEach((sq) => { if (state.sqEls[sq]) state.sqEls[sq].classList.add('step'); });
     return;
   }
-  if (state.ply === 0) return;
+  if (state.ply === 0) { paintSelection(); return; }
   const mv = state.moves[state.ply - 1];
-  if (!mv) return;
+  if (!mv) { paintSelection(); return; }
   const from = sqFromName(mv.uci.slice(0, 2));
   const to = sqFromName(mv.uci.slice(2, 4));
   [from, to].forEach((sq) => { if (state.sqEls[sq]) state.sqEls[sq].classList.add('last'); });
@@ -203,6 +234,7 @@ function highlight() {
       if (state.sqEls[bTo]) state.sqEls[bTo].classList.add('best');
     }
   }
+  paintSelection();
 }
 
 // chess.com's arrow: a thick rounded shaft with a wide triangular head.
@@ -302,6 +334,7 @@ async function paintWalkthrough(mv) {
 function drawArrows() {
   const svg = $('#overlayArrows');
   svg.innerHTML = '';
+  if (state.variation) return;
   if (!state.report || state.ply === 0) return;
 
   const step = currentStep();
@@ -323,17 +356,28 @@ function center(sq) {
   return { x: col + 0.5, y: row + 0.5 };
 }
 
-function renderBadge() {
+function showBadgeAt(uci, cls) {
   const holder = $('#boardBadge');
-  if (!state.report || state.ply === 0) { holder.style.display = 'none'; return; }
-  const mv = state.report.moves[state.ply - 1];
-  if (!mv) { holder.style.display = 'none'; return; }
-  const sq = sqFromName(mv.uci.slice(2, 4));
+  if (!uci || !cls) { holder.style.display = 'none'; return; }
+  const sq = sqFromName(uci.slice(2, 4));
   const { col, row } = sqToDisplay(sq);
   holder.style.display = 'flex';
   holder.style.left = (col * 12.5 - 1.1) + '%';
   holder.style.top = (row * 12.5 - 1.1) + '%';
-  holder.innerHTML = '<span class="cls-badge ' + mv.class + '">' + (GLYPH[mv.class] || '') + '</span>';
+  holder.innerHTML = '<span class="cls-badge ' + cls + '">' + (GLYPH[cls] || '') + '</span>';
+}
+
+function renderBadge() {
+  if (state.variation) {
+    const moves = state.variation.moves;
+    const res = moves[moves.length - 1];
+    if (res) { showBadgeAt(res.uci, res.class); return; }
+  }
+  const holder = $('#boardBadge');
+  if (!state.report || state.ply === 0) { holder.style.display = 'none'; return; }
+  const mv = state.report.moves[state.ply - 1];
+  if (!mv) { holder.style.display = 'none'; return; }
+  showBadgeAt(mv.uci, mv.class);
 }
 
 // ------------------------------------------------------------------ rendering: eval
@@ -352,7 +396,23 @@ function evalText(cp, mate) {
   return (v > 0 ? '+' : '') + v.toFixed(1);
 }
 
+function paintEval(cp, mate) {
+  const white = $('#evalWhite');
+  const black = $('#evalBlack');
+  const label = $('#evalLabel');
+  const pct = evalPercent(cp, mate);
+  white.style.height = pct + '%';
+  black.style.height = (100 - pct) + '%';
+  label.textContent = evalText(cp, mate);
+  label.className = 'evalbar-label' + (pct >= 50 ? '' : ' neg');
+}
+
 function renderEval() {
+  if (state.variation) {
+    const moves = state.variation.moves;
+    const res = moves[moves.length - 1];
+    if (res) { paintEval(res.whiteCpAfter, res.mateWhiteAfter); return; }
+  }
   const white = $('#evalWhite');
   const black = $('#evalBlack');
   const label = $('#evalLabel');
@@ -364,13 +424,7 @@ function renderEval() {
     return;
   }
   const g = state.report.graph[state.ply];
-  const pct = evalPercent(g.cp, g.mate);
-  white.style.height = pct + '%';
-  black.style.height = (100 - pct) + '%';
-  const txt = evalText(g.cp, g.mate);
-  label.textContent = txt;
-  const whiteBetter = pct >= 50;
-  label.className = 'evalbar-label' + (whiteBetter ? '' : ' neg');
+  paintEval(g.cp, g.mate);
 }
 
 function renderGraph() {
@@ -478,6 +532,7 @@ function renderReport() {
     verdict.hidden = true;
     sub.textContent = '';
     $('#analyzeBtn').textContent = 'Analyze game';
+    renderControls();
     return;
   }
 
@@ -527,6 +582,7 @@ function renderReport() {
   sub.textContent = (opening ? opening + ' \u00b7 ' : '') + 'depth ' + r.engine.depth +
     (r.engine.depth < 16 ? ' \u00b7 shallow, labels can shift' : '');
   $('#analyzeBtn').textContent = 'Re-analyze';
+  renderControls();
 }
 
 function renderMoves() {
@@ -696,7 +752,14 @@ function renderCoach() {
   const text = $('#coachText');
   const title = $('#coachTitle');
   const detail = $('#coachDetail');
+  const actions = $('#coachActions');
   const r = state.report;
+
+  if (actions) actions.hidden = false;
+  if (state.variation) {
+    renderVariationCoach();
+    return;
+  }
 
   if (!r || state.ply === 0) {
     title.textContent = r ? 'game review' : 'waiting for a review';
@@ -707,10 +770,11 @@ function renderCoach() {
       const side = state.game && state.game.user_color === 'black' ? 'Black' : 'White';
       text.innerHTML = 'You played <b>' + side + '</b> against <b>' +
         esc(state.game ? (state.game.user_color === 'black' ? state.game.white : state.game.black) : '') +
-        '</b>. Step through the moves \u2014 or jump straight to the blunders in the move list.';
+        '</b>. Step through the moves, or drag a piece on the board (or click it, then its square) to try a different move.';
     }
     detail.hidden = true;
     $('#coachCard').style.borderTopColor = '';
+    $('#showBestBtn').style.display = '';
     return;
   }
 
@@ -730,6 +794,468 @@ function renderCoach() {
   text.textContent = mv.coach.text;
   renderNotes(mv);
   detail.hidden = !state.showDetail;
+}
+
+// ------------------------------------------------------------------ try another move
+
+function currentPositionFen() {
+  if (state.variation) return state.variation.fen;
+  return state.fens[state.ply] || '';
+}
+
+function displayedFen() {
+  const step = currentStep();
+  if (step && state.step !== null) return stepFen() || currentPositionFen();
+  return currentPositionFen();
+}
+
+function variationSequence(v) {
+  return v.moves.map((m, i) => {
+    const p = v.basePly + i;
+    const num = Math.floor(p / 2) + 1;
+    if (p % 2 === 0) return num + '. ' + m.san;
+    return (i === 0 ? num + '... ' : '') + m.san;
+  }).join(' ');
+}
+
+function renderControls() {
+  const bar = $('#variationBar');
+  const gameControls = $('#gameControls');
+  const board = $('#board');
+  if (!bar || !gameControls) return;
+  const active = !!(state.variation || state.variationBusy);
+  bar.hidden = !active;
+  gameControls.hidden = active;
+  if (board) {
+    board.classList.toggle('can-move', !!state.report && !state.busy && !state.variationBusy);
+    board.title = state.report ? 'Drag a piece, or click it and then its square, to try another move.' : '';
+  }
+  if (!active) return;
+  const movesEl = $('#variationMoves');
+  const undoBtn = $('#undoVariationBtn');
+  const exitBtn = $('#exitVariationBtn');
+  const v = state.variation;
+  if (state.variationBusy) {
+    if (v) {
+      const seq = variationSequence(v);
+      movesEl.textContent = seq + ' \u2026';
+      movesEl.title = seq;
+    } else {
+      movesEl.textContent = 'Evaluating move\u2026';
+      movesEl.title = '';
+    }
+    undoBtn.disabled = true;
+    exitBtn.textContent = v ? 'Back to game' : 'Cancel';
+  } else if (v) {
+    const seq = variationSequence(v);
+    movesEl.textContent = seq;
+    movesEl.title = seq;
+    undoBtn.disabled = !v.moves.length;
+    exitBtn.textContent = 'Back to game';
+  }
+}
+
+function hidePromotionPicker() {
+  const picker = $('#promotionPicker');
+  if (picker) {
+    picker.hidden = true;
+    picker.innerHTML = '';
+  }
+  state.pendingPromotion = null;
+}
+
+function cancelVariationState() {
+  if (state.press) stopDragVisual(state.press);
+  state.variationSeq += 1;
+  state.variation = null;
+  state.variationBusy = false;
+  state.selectedSq = null;
+  state.legal = null;
+  state.press = null;
+  hidePromotionPicker();
+  const board = $('#board');
+  if (board) board.classList.remove('dragging');
+}
+
+function exitVariation() {
+  if (!state.variation && !state.variationBusy) return;
+  cancelVariationState();
+  goTo(state.ply);
+}
+
+function undoVariationMove() {
+  if (!state.variation || state.variationBusy) return;
+  if (state.variation.moves.length <= 1) { exitVariation(); return; }
+  state.variation.moves.pop();
+  const last = state.variation.moves[state.variation.moves.length - 1];
+  state.variation.fen = last.fenAfter;
+  state.selectedSq = null;
+  state.legal = null;
+  renderPieces(state.variation.fen);
+  highlight();
+  drawArrows();
+  renderBadge();
+  renderEval();
+  renderCoach();
+  renderControls();
+}
+
+function clearStepForInteraction() {
+  if (state.step === null) return;
+  state.step = null;
+  state.lineFens = null;
+  renderPieces(displayedFen());
+  highlight();
+  drawArrows();
+  renderBadge();
+  if (state.report) renderCoach();
+}
+
+function fetchLegal(fen) {
+  if (legalCache.has(fen)) return Promise.resolve(legalCache.get(fen));
+  if (legalPending.has(fen)) return legalPending.get(fen);
+  const pending = api('/api/legal?fen=' + encodeURIComponent(fen)).then((data) => {
+    const moves = data.moves || [];
+    legalCache.set(fen, moves);
+    legalPending.delete(fen);
+    return moves;
+  }).catch((err) => {
+    legalPending.delete(fen);
+    throw err;
+  });
+  legalPending.set(fen, pending);
+  return pending;
+}
+
+async function ensureLegal(fen) {
+  const moves = await fetchLegal(fen);
+  if (currentPositionFen() === fen) {
+    state.legal = { fen, moves };
+    paintSelection();
+  }
+  return moves;
+}
+
+function movesFromSquare(moves, sq) {
+  return (moves || []).filter((m) => sqFromName(m.from) === sq);
+}
+
+function movesToSquare(moves, fromSq, toSq) {
+  return (moves || []).filter((m) =>
+    sqFromName(m.from) === fromSq && sqFromName(m.to) === toSq);
+}
+
+function positionSq(e) {
+  const board = $('#board');
+  const rect = board.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
+  const col = Math.max(0, Math.min(7, Math.floor((x / rect.width) * 8)));
+  const row = Math.max(0, Math.min(7, Math.floor((y / rect.height) * 8)));
+  return displayToSq(col, row);
+}
+
+function paintDragPosition(press) {
+  if (!press.el) return;
+  const rect = $('#board').getBoundingClientRect();
+  const size = rect.width / 8;
+  const x = press.lastX - rect.left - size / 2;
+  const y = press.lastY - rect.top - size / 2;
+  press.el.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+}
+
+function startDragVisual(press) {
+  if (press.dragging) return;
+  press.dragging = true;
+  state.selectedSq = press.from;
+  paintSelection();
+  const el = state.pieceEls.get(press.from);
+  if (el) {
+    el.classList.add('dragging');
+    el.style.transition = 'none';
+    press.el = el;
+  }
+  $('#board').classList.add('dragging');
+  paintDragPosition(press);
+}
+
+function stopDragVisual(press) {
+  const board = $('#board');
+  if (board) board.classList.remove('dragging');
+  if (press && press.el) {
+    const el = press.el;
+    el.classList.remove('dragging');
+    el.style.transition = '';
+    placeEl(el, press.from);
+    press.el = null;
+  }
+}
+
+async function beginBoardPress(e) {
+  if (e.button !== undefined && e.button !== 0) return;
+  if (e.target && e.target.closest && e.target.closest('#promotionPicker')) return;
+  if (!state.report) {
+    if (state.game) toast('Analyze this game first, then you can try another move.');
+    return;
+  }
+  if (state.busy || state.variationBusy) return;
+  if (state.step !== null) clearStepForInteraction();
+  const sq = positionSq(e);
+  if (sq === null) return;
+  e.preventDefault();
+  try { $('#board').setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
+  if (state.press) {
+    stopDragVisual(state.press);
+    state.press = null;
+  }
+  const fen = currentPositionFen();
+  const press = {
+    fen, from: sq, startX: e.clientX, startY: e.clientY,
+    lastX: e.clientX, lastY: e.clientY, moved: false,
+    wasSelected: state.selectedSq === sq, movable: false, dragging: false, el: null,
+    pointerId: e.pointerId,
+  };
+  state.press = press;
+  try {
+    const moves = await ensureLegal(fen);
+    if (state.press !== press) return;
+    if (currentPositionFen() !== fen) { state.press = null; return; }
+    press.movable = movesFromSquare(moves, sq).length > 0;
+    if (press.movable && press.moved) startDragVisual(press);
+  } catch (err) {
+    if (state.press === press) state.press = null;
+    toast(err.message);
+  }
+}
+
+function boardPointerMove(e) {
+  const press = state.press;
+  if (!press) return;
+  press.lastX = e.clientX;
+  press.lastY = e.clientY;
+  if (!press.moved && Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 4) {
+    press.moved = true;
+  }
+  if (press.moved && press.movable) {
+    if (!press.dragging) startDragVisual(press);
+    if (press.dragging) paintDragPosition(press);
+  }
+}
+
+async function boardPointerUp(e) {
+  const press = state.press;
+  if (!press) return;
+  if (e.pointerId !== undefined && press.pointerId !== undefined && e.pointerId !== press.pointerId) return;
+  state.press = null;
+  press.lastX = e.clientX;
+  press.lastY = e.clientY;
+  if (!press.moved && Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 4) {
+    press.moved = true;
+  }
+  stopDragVisual(press);
+  const target = positionSq(e);
+  let moves = null;
+  try {
+    moves = await ensureLegal(press.fen);
+  } catch (err) {
+    toast(err.message);
+  }
+  if (state.press) return;
+  if (!moves || currentPositionFen() !== press.fen) {
+    highlight();
+    return;
+  }
+  if (state.busy || state.variationBusy) { highlight(); return; }
+  // The legal-move request can finish after the pointer is already released;
+  // decide movability here too, not only in the pointerdown handler.
+  press.movable = movesFromSquare(moves, press.from).length > 0;
+  if (press.movable && target !== null && target !== press.from) {
+    const options = movesToSquare(moves, press.from, target);
+    if (options.length) { chooseAndPlay(press.fen, press.from, target, options); return; }
+  }
+  if (state.selectedSq !== null && target !== null) {
+    const options = movesToSquare(moves, state.selectedSq, target);
+    if (options.length) { chooseAndPlay(press.fen, state.selectedSq, target, options); return; }
+  }
+  if (press.movable) {
+    state.selectedSq = (!press.moved && press.wasSelected) ? null : press.from;
+  } else if (state.selectedSq !== null) {
+    state.selectedSq = null;
+  }
+  highlight();
+}
+
+const PROMO_NAMES = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
+
+function showPromotionPicker(fen, options, color) {
+  const picker = $('#promotionPicker');
+  state.pendingPromotion = { fen };
+  picker.innerHTML = options.map((m) => {
+    const p = (m.promotion || 'q').toLowerCase();
+    const name = PROMO_NAMES[p] || 'Queen';
+    return '<button type="button" class="promo-btn" data-uci="' + esc(m.uci) +
+      '" title="' + name + '"><img alt="' + name + '" src="' +
+      pieceUrl({ type: p, color: color }) + '"></button>';
+  }).join('');
+  picker.hidden = false;
+}
+
+function chooseAndPlay(fen, fromSq, toSq, options) {
+  state.selectedSq = null;
+  highlight();
+  if (options.length > 1) {
+    const piece = parseFen(fen)[fromSq];
+    showPromotionPicker(fen, options, piece ? piece.color : 'w');
+    return;
+  }
+  playVariationMove(fen, options[0].uci);
+}
+
+async function playVariationMove(fen, uci) {
+  if (!state.report || state.variationBusy) return;
+  if (currentPositionFen() !== fen) return;
+  const depth = (state.report.engine && state.report.engine.depth) ||
+    Number($('#depthSelect').value) || 18;
+  const basePly = state.variation ? state.variation.basePly : state.ply;
+  const baseFen = state.variation ? state.variation.baseFen : fen;
+  const prevMoves = state.variation ? state.variation.moves.slice() : [];
+  const seq = ++state.variationSeq;
+  state.variationBusy = true;
+  state.selectedSq = null;
+  state.press = null;
+  hidePromotionPicker();
+  highlight();
+  renderControls();
+  try {
+    const res = await api('/api/evaluate', { fen, uci, depth });
+    if (seq !== state.variationSeq) return;
+    state.variation = {
+      basePly, baseFen,
+      moves: prevMoves.concat([res]),
+      fen: res.fenAfter,
+    };
+    state.variationBusy = false;
+    state.step = null;
+    const from = sqFromName(res.uci.slice(0, 2));
+    const to = sqFromName(res.uci.slice(2, 4));
+    renderPieces(res.fenAfter, from, to);
+    playMoveSound(res);
+    highlight();
+    drawArrows();
+    renderBadge();
+    renderEval();
+    renderCoach();
+    renderControls();
+  } catch (err) {
+    if (seq !== state.variationSeq) return;
+    state.variationBusy = false;
+    state.selectedSq = null;
+    highlight();
+    renderCoach();
+    renderControls();
+    toast(err.message);
+  }
+}
+
+function evalSentence(res) {
+  const mate = res.mateWhiteAfter;
+  if (mate !== null && mate !== undefined) {
+    return 'Evaluation: mate in ' + Math.abs(mate) + ' for ' + (mate > 0 ? 'White' : 'Black') + '.';
+  }
+  const cp = Number(res.whiteCpAfter) || 0;
+  const v = cp / 100;
+  let standing = 'level';
+  if (v >= 0.25) standing = 'White is better';
+  else if (v <= -0.25) standing = 'Black is better';
+  return 'Evaluation: ' + evalText(cp, null) + ' (' + standing + ').';
+}
+
+function variationClassReason(res) {
+  const pawns = res.cpLoss ? (res.cpLoss / 100).toFixed(1) + ' pawns' : 'a little evaluation';
+  switch (res.class) {
+    case 'brilliant':
+      return 'A real sacrifice: material is given up and the engine still rates this the best move on the board.';
+    case 'great':
+      return 'This is the move that mattered: everything else gives the advantage away.';
+    case 'best':
+      return 'The engine\u2019s top move \u2014 nothing else is stronger here.';
+    case 'excellent':
+      return 'Practically the best move; the evaluation barely moves.';
+    case 'good':
+      return 'A solid move. The engine had something slightly sharper.';
+    case 'book':
+      return 'Opening theory \u2014 a known line rather than a new idea.';
+    case 'inaccuracy':
+      return 'A small slip: it gives back part of the advantage, about ' + pawns + '.';
+    case 'mistake':
+      return 'This is where the position starts to go wrong \u2014 it costs about ' + pawns + '.';
+    case 'miss':
+      return 'There was a winning move, and this lets the win slip away.';
+    case 'blunder':
+      return 'This is the kind that loses material or the game, so the engine marks it a blunder.';
+    default:
+      return '';
+  }
+}
+
+function variationLineHtml(line) {
+  return '<div class="note-line">' + line.map((m, i) =>
+    '<div class="note-row"><span class="note-num">' + (i + 1) + '.</span>' +
+    '<span class="note-san">' + esc(m.san) + '</span>' +
+    '<span class="note-why">' + esc(m.why || '') + '</span></div>').join('') + '</div>';
+}
+
+function variationNotesHtml(res) {
+  let html = '';
+  const reason = variationClassReason(res);
+  if (reason) {
+    html += '<div class="note-head">Why it\u2019s ' + esc(LABEL[res.class] || 'rated this') +
+      '</div><div class="note-reason">' + esc(reason) + '</div>';
+  }
+  if (res.played && res.played.length) {
+    html += '<div class="note-head subtle">What the move does</div>' + noteBullets(res.played);
+  }
+  if (!res.isBest && res.class !== 'book' && res.bestLine && res.bestLine.length) {
+    html += '<div class="note-head subtle">Engine\u2019s top move: ' + esc(res.bestSan) +
+      '</div>' + variationLineHtml(res.bestLine);
+  }
+  if (res.replyLine && res.replyLine.length) {
+    html += '<div class="note-head subtle">Best play after ' + esc(res.san) +
+      '</div>' + variationLineHtml(res.replyLine);
+  }
+  return html;
+}
+
+function renderVariationCoach() {
+  const v = state.variation;
+  const res = v && v.moves[v.moves.length - 1];
+  if (!res) return;
+  const actions = $('#coachActions');
+  if (actions) actions.hidden = true;
+  $('#coachCard').style.borderTopColor = CLASS_COLOR[res.class] || '';
+  const label = LABEL[res.class] || 'Variation';
+  const moveNo = res.num + (res.color === 'white' ? '.' : '...') + ' ' + res.san;
+  $('#coachTitle').innerHTML = '<span class="text-' + res.class + '">' + esc(label) +
+    '</span> &middot; Variation ' + esc(moveNo);
+  const mover = res.color === 'white' ? 'White' : 'Black';
+  const parts = [];
+  if (res.class === 'book') parts.push('A book move from known opening theory.');
+  else if (res.isBest) parts.push('The engine\u2019s top move in this position.');
+  else if (res.bestSan) parts.push('The engine preferred ' + res.bestSan + '.');
+  if (res.terminal === 'checkmate') parts.push('Checkmate \u2014 ' + mover + ' wins.');
+  else if (res.terminal === 'stalemate') parts.push('Stalemate \u2014 the game is drawn.');
+  else if (res.terminal === 'draw') parts.push('The position is a draw.');
+  else {
+    parts.push(evalSentence(res));
+    if (res.replySan) parts.push('Best reply: ' + res.replySan + '.');
+  }
+  $('#coachText').textContent = parts.join(' ');
+  const box = $('#coachDetail');
+  box.innerHTML = variationNotesHtml(res);
+  box.hidden = false;
+  box.scrollTop = 0;
 }
 
 // ------------------------------------------------------------------ sound
@@ -780,6 +1306,7 @@ function playMoveSound(mv) {
 
 function goTo(ply, animate) {
   if (!state.fens.length) return;
+  cancelVariationState();
   const max = state.fens.length - 1;
   const next = Math.max(0, Math.min(max, ply));
   const prev = state.ply;
@@ -817,13 +1344,14 @@ function goTo(ply, animate) {
   });
   const active = document.querySelector('.move-cell.active');
   if (active) active.scrollIntoView({ block: 'center' });
+  renderControls();
 }
 
 function redraw() {
   renderSquares();
   $('#pieces').innerHTML = '';
   state.pieceEls.clear();
-  if (state.fens.length) renderPieces(state.fens[0]);
+  if (state.fens.length) renderPieces(displayedFen() || state.fens[0]);
 }
 
 // ------------------------------------------------------------------ games
@@ -879,6 +1407,7 @@ function renderGames() {
 async function selectGame(id) {
   try {
     const g = await api('/api/game?id=' + encodeURIComponent(id));
+    cancelVariationState();
     state.game = g;
     state.moves = g.moves || [];
     state.fens = g.startFen ? [g.startFen].concat(state.moves.map((m) => m.fen)) : [];
@@ -906,11 +1435,13 @@ async function selectGame(id) {
 
 async function analyze() {
   if (!state.game || state.busy) return;
+  if (state.variation || state.variationBusy) exitVariation();
   // The job belongs to this game even if the user selects another one while it
   // runs. Its report must never be shown on a different board.
   const gameId = state.game.id;
   const gameName = [state.game.white, state.game.black].filter(Boolean).join(' v ');
   state.busy = true;
+  renderControls();
   const depth = Number($('#depthSelect').value) || 18;
   const btn = $('#analyzeBtn');
   btn.disabled = true;
@@ -944,6 +1475,7 @@ async function analyze() {
     toast(err.message);
   } finally {
     state.busy = false;
+    renderControls();
     btn.disabled = false;
     btn.textContent = state.report ? 'Re-analyze' : 'Analyze game';
     $('#depthSelect').disabled = false;
@@ -1031,7 +1563,7 @@ function repaintPieces() {
   const layer = $('#pieces');
   layer.innerHTML = '';
   state.pieceEls.clear();
-  renderPieces(stepFen() || state.fens[state.ply]);
+  renderPieces(displayedFen());
 }
 
 // The server discovers every bundled set, so a folder of twelve SVGs appears in
@@ -1208,6 +1740,33 @@ function wire() {
     goTo(state.ply);
   });
 
+  $('#undoVariationBtn').addEventListener('click', undoVariationMove);
+  $('#exitVariationBtn').addEventListener('click', exitVariation);
+  $('#promotionPicker').addEventListener('click', (e) => {
+    const pending = state.pendingPromotion;
+    if (!pending) return;
+    const btn = e.target.closest('.promo-btn');
+    if (!btn) {
+      hidePromotionPicker();
+      state.selectedSq = null;
+      highlight();
+      return;
+    }
+    const uci = btn.dataset.uci;
+    hidePromotionPicker();
+    playVariationMove(pending.fen, uci);
+  });
+  const board = $('#board');
+  board.addEventListener('pointerdown', beginBoardPress);
+  window.addEventListener('pointermove', boardPointerMove);
+  window.addEventListener('pointerup', boardPointerUp);
+  window.addEventListener('pointercancel', () => {
+    if (!state.press) return;
+    stopDragVisual(state.press);
+    state.press = null;
+    highlight();
+  });
+
   $('#analyzeBtn').addEventListener('click', analyze);
   $('#syncBtn').addEventListener('click', syncAll);
 
@@ -1286,6 +1845,17 @@ function wire() {
 
   document.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'Escape') {
+      if (state.pendingPromotion) {
+        hidePromotionPicker();
+        state.selectedSq = null;
+        highlight();
+      } else if (state.selectedSq !== null) {
+        state.selectedSq = null;
+        highlight();
+      }
+      return;
+    }
     if (e.key === 'ArrowLeft') { goTo(state.ply - 1); e.preventDefault(); }
     else if (e.key === 'ArrowRight') { goTo(state.ply + 1, true); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { goTo(0); e.preventDefault(); }

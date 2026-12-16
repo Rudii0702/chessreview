@@ -392,6 +392,216 @@ class EnginePool:
         self.engines = []
 
 
+# Trying other moves happens one click at a time, so keep the two engines
+# warm between clicks: starting Stockfish costs more than the search itself.
+_EVAL_LOCK = threading.Lock()
+_EVAL_POOL = {"key": None, "pool": None}
+
+
+def close_eval_engines():
+    """Stop the try-a-move engines when the app shuts down."""
+    with _EVAL_LOCK:
+        pool = _EVAL_POOL["pool"]
+        _EVAL_POOL["pool"] = None
+        _EVAL_POOL["key"] = None
+    if pool is not None:
+        pool.close()
+
+
+def evaluate_move(fen, uci, depth=18, engine_path=None):
+    """Evaluate a different move from one position, using the review rules.
+
+    This is for the try-a-move board: it uses the same expected-points bands
+    and labels as review_game, so an alternative is judged the same way as the
+    move that was played. Nothing here touches the game's saved review.
+    """
+    if not isinstance(fen, str) or not fen.strip() or len(fen) > 160:
+        raise ValueError("That position was not valid.")
+    try:
+        board = chess.Board(fen.strip())
+    except ValueError:
+        raise ValueError("That position was not valid.")
+    if not board.is_valid():
+        raise ValueError("That position is not a legal chess position.")
+    try:
+        move = chess.Move.from_uci(str(uci or "").strip().lower())
+    except ValueError:
+        raise ValueError("That move was not valid.")
+    if move not in board.legal_moves:
+        raise ValueError("That move is not legal in this position.")
+
+    path = find_engine(engine_path)
+    if not path:
+        raise RuntimeError("Stockfish was not found. Put stockfish.exe in the engine folder "
+                           "or set the engine path in Accounts & settings.")
+    try:
+        depth = int(depth)
+    except (TypeError, ValueError):
+        depth = 18
+    depth = max(6, min(MAX_DEPTH, depth))
+    budget = NODE_BUDGET.get(depth)
+
+    after = board.copy()
+    after.push(move)
+    key = os.path.abspath(path)
+    with _EVAL_LOCK:
+        if _EVAL_POOL["pool"] is None or _EVAL_POOL["key"] != key:
+            if _EVAL_POOL["pool"] is not None:
+                _EVAL_POOL["pool"].close()
+            _EVAL_POOL["pool"] = EnginePool(path, workers=2)
+            _EVAL_POOL["key"] = key
+        pool = _EVAL_POOL["pool"]
+        try:
+            raw = pool.analyse_many([board, after], depth, multipv=2, nodes=budget)
+            engine_name = pool.name
+        except Exception:
+            _EVAL_POOL["pool"] = None
+            _EVAL_POOL["key"] = None
+            try:
+                pool.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    e_before = _pack_lines(raw[0])
+    e_after = _pack_lines(raw[1])
+
+    sign = 1 if board.turn == chess.WHITE else -1
+    color = "white" if board.turn == chess.WHITE else "black"
+    cp_before = sign * e_before["cp"]
+    mate_before = e_before["mate"] * sign if e_before["mate"] is not None else None
+    cp_after = sign * e_after["cp"]
+    mate_after = e_after["mate"] * sign if e_after["mate"] is not None else None
+    ep_before = expected_points(cp_before, mate_before)
+    ep_after = expected_points(cp_after, mate_after)
+    delta = max(0.0, ep_before - ep_after)
+
+    second = e_before["lines"][1] if len(e_before["lines"]) > 1 else None
+    if second:
+        ep_second = expected_points(
+            sign * second["cp"],
+            sign * second["mate"] if second["mate"] is not None else None)
+    else:
+        ep_second = max(0.0, ep_before - 0.30)
+
+    best_uci = e_before["best"] or ""
+    is_top = bool(best_uci) and move.uci() == best_uci
+    only_move = board.legal_moves.count() == 1
+
+    book_hit = openings.lookup(board)
+    book_after = openings.lookup(after)
+    theory = move.uci() in openings.book_moves(board)
+    if not theory and book_after is not None and not book_hit:
+        theory = True
+    named = book_hit or book_after
+    opening_here = named[1] if named else ""
+
+    sac = sacrifice_amount(board, move)
+    # Material the mover is down after the move and the engine's continuation.
+    # Start from the board after the move: the reply line belongs to that board.
+    loss_board = after.copy()
+    start_material = material_from(loss_board, board.turn)
+    for step_uci in e_after["pv"][:10]:
+        try:
+            reply = chess.Move.from_uci(step_uci)
+        except ValueError:
+            break
+        if reply not in loss_board.legal_moves:
+            break
+        loss_board.push(reply)
+    pv_loss = start_material - material_from(loss_board, board.turn)
+    mate_allowed = bool(mate_after is not None and mate_after < 0)
+    material_loss = max(sac, pv_loss)
+
+    non_pawn = 0
+    for square in chess.SQUARES:
+        piece = board.piece_at(square)
+        if piece is not None and piece.piece_type not in (chess.PAWN, chess.KING):
+            non_pawn += 1
+
+    cp_loss = max(0.0, max(-1000.0, min(1000.0, cp_before))
+                  - max(-1000.0, min(1000.0, cp_after)))
+    cls = classify(delta, is_top, theory, sac, only_move, ep_before, ep_after,
+                   ep_second, ep_before, material_loss, mate_allowed,
+                   endgame=non_pawn <= 6, cp_swing=cp_loss)
+
+    best_move = None
+    if best_uci:
+        try:
+            best_move = chess.Move.from_uci(best_uci)
+        except ValueError:
+            best_move = None
+        if best_move is not None and best_move not in board.legal_moves:
+            best_move = None
+    best_san = board.san(best_move) if best_move else ""
+
+    reply_move = None
+    for step_uci in e_after["pv"][:1]:
+        try:
+            candidate = chess.Move.from_uci(step_uci)
+        except ValueError:
+            candidate = None
+        if candidate is not None and candidate in after.legal_moves:
+            reply_move = candidate
+        break
+    reply_san = after.san(reply_move) if reply_move is not None else ""
+    punish = reply_move if cls in ("inaccuracy", "mistake", "blunder", "miss") else None
+    punish_san = after.san(punish) if punish is not None else ""
+
+    outcome = after.outcome()
+    terminal = ""
+    if outcome is not None:
+        if outcome.termination == chess.Termination.CHECKMATE:
+            terminal = "checkmate"
+        elif outcome.termination == chess.Termination.STALEMATE:
+            terminal = "stalemate"
+        else:
+            terminal = "draw"
+
+    return {
+        "num": board.fullmove_number,
+        "color": color,
+        "san": board.san(move),
+        "uci": move.uci(),
+        "fenBefore": board.fen(),
+        "fenAfter": after.fen(),
+        "cpBefore": cp_before,
+        "mateBefore": mate_before,
+        "cpAfter": cp_after,
+        "mateAfter": mate_after,
+        "whiteCpBefore": e_before["cp"],
+        "mateWhiteBefore": e_before["mate"],
+        "whiteCpAfter": e_after["cp"],
+        "mateWhiteAfter": e_after["mate"],
+        "bestUci": best_uci if best_move is not None else "",
+        "bestSan": best_san,
+        "replyUci": reply_move.uci() if reply_move is not None else "",
+        "replySan": reply_san,
+        "pvSan": san_line(board, e_before["pv"]),
+        "class": cls,
+        "isBest": is_top,
+        "book": theory,
+        "bookMoves": openings.book_move_sans(board, 4) if theory else [],
+        "openingName": opening_here,
+        "sacrifice": sac,
+        "materialLoss": round(material_loss, 1),
+        "epBefore": round(ep_before, 4),
+        "epAfter": round(ep_after, 4),
+        "epSecond": round(ep_second, 4),
+        "delta": round(delta, 4),
+        "cpLoss": int(round(cp_loss)),
+        "accuracy": round(move_accuracy(ep_before, ep_after), 1),
+        "punishSan": punish_san,
+        "played": coach_mod.describe_move(board, move),
+        "bestLine": coach_mod.narrate_line(board, e_before["pv"], limit=6),
+        "replyLine": coach_mod.narrate_line(after, e_after["pv"], limit=6),
+        "terminal": terminal,
+        "depth": depth,
+        "engine": {"name": engine_name, "depth": depth},
+        "materialAfter": material(after) * sign,
+    }
+
+
 def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=None,
                 cancel=None, verify=True):
     game = chess.pgn.read_game(io.StringIO(pgn_text))

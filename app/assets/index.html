@@ -54,18 +54,25 @@
           <div class="pieces" id="pieces"></div>
           <svg class="overlay" id="overlayArrows" viewBox="0 0 8 8" preserveAspectRatio="none"></svg>
           <div class="board-badge" id="boardBadge"></div>
+          <div class="promotion-picker" id="promotionPicker" hidden></div>
         </div>
       </div>
 
       <div class="player-row" id="playerBottom"></div>
 
-      <div class="controls">
+      <div class="controls" id="gameControls">
         <button class="icon-btn" id="firstBtn" title="Start">&#9198;</button>
         <button class="icon-btn" id="prevBtn" title="Previous move">&#9664;</button>
         <button class="icon-btn" id="nextBtn" title="Next move">&#9654;</button>
         <button class="icon-btn" id="lastBtn" title="End">&#9197;</button>
         <button class="btn ghost small" id="flipBtn">&#8645; Flip</button>
         <span class="ply-indicator" id="plyIndicator">&nbsp;</span>
+      </div>
+      <div class="controls variation-bar" id="variationBar" hidden>
+        <span class="variation-tag">Variation</span>
+        <span class="variation-moves" id="variationMoves"></span>
+        <button class="btn ghost small" id="undoVariationBtn" title="Undo the last variation move">Undo</button>
+        <button class="btn ghost small" id="exitVariationBtn" title="Return to the game">Back to game</button>
       </div>
 
       <div class="graph-card">
@@ -90,7 +97,7 @@
         </div>
         <div class="coach-text" id="coachText">Pick a game on the left and hit <b>Analyze game</b>. I'll go through every move with you.</div>
         <div class="coach-detail" id="coachDetail" hidden></div>
-        <div class="coach-actions">
+        <div class="coach-actions" id="coachActions">
           <button class="btn ghost small" id="showBestBtn">Show best move</button>
           <button class="btn ghost small" id="explainBtn">Explain</button>
         </div>

@@ -144,6 +144,35 @@ def _game_moves(pgn_text):
     return {"startFen": start, "moves": moves}
 
 
+def _legal_payload(fen):
+    """Every legal move from a position, for trying another move on the board."""
+    import chess
+
+    if not isinstance(fen, str) or not fen or len(fen) > 160:
+        raise ValueError("That position was not valid.")
+    try:
+        board = chess.Board(fen)
+    except ValueError:
+        raise ValueError("That position was not valid.")
+    if not board.is_valid():
+        raise ValueError("That position is not a legal chess position.")
+    promo = {chess.QUEEN: "q", chess.ROOK: "r", chess.BISHOP: "b", chess.KNIGHT: "n"}
+    moves = []
+    for move in board.legal_moves:
+        moves.append({
+            "uci": move.uci(),
+            "from": chess.square_name(move.from_square),
+            "to": chess.square_name(move.to_square),
+            "san": board.san(move),
+            "promotion": promo.get(move.promotion, ""),
+            "capture": board.is_capture(move),
+        })
+    moves.sort(key=lambda item: item["uci"])
+    return {"fen": board.fen(),
+            "turn": "white" if board.turn == chess.WHITE else "black",
+            "moves": moves}
+
+
 def _engine_info():
     # engine_status never unpacks: the bundled engine is decompressed on the first
     # review, not while the window is opening.
@@ -481,6 +510,11 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     fens.append(board.fen())
                 return self._json(200, {"fens": fens})
+            if path == "/api/legal":
+                try:
+                    return self._json(200, _legal_payload(query.get("fen", [""])[0]))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
             if path == "/api/job":
                 job = JOBS.get(query.get("id", [""])[0])
                 if not job:
@@ -565,6 +599,29 @@ class Handler(BaseHTTPRequestHandler):
                 result = _sync(site, max_games)
                 result["games"] = store.list_games(limit=200)
                 return self._json(200, result)
+            if path == "/api/evaluate":
+                with JOBS_LOCK:
+                    active = ACTIVE["job"]
+                    busy = bool(active and (JOBS.get(active) or {}).get("status") == "running")
+                if busy:
+                    return self._json(400, {"error": "Wait for the game review to finish before trying other moves."})
+                settings = _settings()
+                engine_path = settings.get("enginePath") or None
+                if payload_path() and not find_engine(engine_path):
+                    engine_path = ensure_engine(engine_path) or engine_path
+                depth = body.get("depth") or settings["depth"]
+                try:
+                    depth = int(depth)
+                except (TypeError, ValueError):
+                    depth = settings["depth"]
+                import analyze
+
+                try:
+                    result = analyze.evaluate_move(body.get("fen"), body.get("uci"),
+                                                   depth=depth, engine_path=engine_path or None)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, result)
             if path == "/api/analyze":
                 return self._json(200, _analyse(body))
             if path == "/api/update/download":
@@ -619,8 +676,18 @@ def stop_jobs(timeout=10.0):
     while time.time() < deadline:
         with JOBS_LOCK:
             if not ACTIVE["job"]:
-                return
+                break
         time.sleep(0.1)
+    # The try-a-move engines live between clicks; close them with the app so
+    # no Stockfish child is left running after the window closes.
+    import sys
+
+    mod = sys.modules.get("analyze")
+    if mod is not None and hasattr(mod, "close_eval_engines"):
+        try:
+            mod.close_eval_engines()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def watch(interval=2.0, grace=25.0, first_ping_timeout=90.0):
