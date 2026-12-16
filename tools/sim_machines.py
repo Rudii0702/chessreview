@@ -12,7 +12,8 @@ Every machine starts with ChessReview.exe in a Downloads folder, then checks:
   * the Start menu shortcut and the chessreview: link follow the new path
     (including a path with spaces, an apostrophe and a non-ASCII letter)
   * the first launch turns the link on and opens the browser setup page
-  * the setup page offers the right store link for each supported browser
+  * the setup page renders in a real browser and offers the right store link
+    for each supported browser
   * a chessreview: link is handed to the running app
   * the app quits cleanly and removes its running.json
 
@@ -21,19 +22,21 @@ Usage, from the project root after a build:
     py tools/sim_machines.py dist/ChessReview.exe
     py tools/sim_machines.py --live          # also fetch one real chess.com game
     py tools/sim_machines.py --keep          # keep the machine folders
+    py tools/sim_machines.py --no-browser    # skip the real-browser render check
 
 The test is offline by default. With --live it uses the known Hikaru fixture and
 needs an internet connection.
 """
 import base64
+import http.server
 import json
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -51,6 +54,46 @@ STORE_IDS = {
     "firefox": "addons.mozilla.org/firefox/addon/tampermonkey/",
     "opera": "addons.opera.com/extensions/details/tampermonkey-beta/",
 }
+CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+             "AppleWebKit/537.36 (KHTML, like Gecko) "
+             "Chrome/131.0.0.0 Safari/537.36")
+RENDER_CASES = [
+    (CHROME_UA + " Edg/131.0.0.0", "Microsoft Edge", STORE_IDS["edge"]),
+    (CHROME_UA, "Chrome", STORE_IDS["chrome"]),
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
+     "Gecko/20100101 Firefox/133.0", "Firefox", STORE_IDS["firefox"]),
+    (CHROME_UA + " OPR/116.0.0.0", "Opera", STORE_IDS["opera"]),
+    (CHROME_UA + " Vivaldi/6.8.3381.48", "Vivaldi", STORE_IDS["chrome"]),
+]
+# The page posts this JSON back to the test server. Edge's --dump-dom prints
+# nothing on some builds, so the page itself reports what it rendered.
+RENDER_REPORTER = r"""
+<script>
+(function () {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries += 1;
+    var pill = document.getElementById('linkPill');
+    if (!pill) return;
+    if (pill.textContent.indexOf('Checking') === 0 && tries < 60) return;
+    clearInterval(timer);
+    var data = {
+      title: document.title,
+      browser: document.getElementById('browserName').textContent,
+      store: document.getElementById('tampermonkey').href,
+      pill: pill.textContent,
+      pillClass: pill.className,
+      auto: !document.getElementById('autoNote').hidden,
+      install: document.getElementById('installExe').textContent,
+      installShown: !document.getElementById('installWhere').hidden,
+      installHref: document.getElementById('install').href,
+      pageUrl: document.getElementById('pageUrl').textContent
+    };
+    fetch('/report', { method: 'POST', body: JSON.stringify(data) });
+  }, 100);
+})();
+</script>
+"""
 
 
 def norm(path):
@@ -145,21 +188,26 @@ def create_shortcut(lnk, target):
 def read_shortcut(lnk):
     # Return base64 UTF-8: the console output encoding would otherwise turn a
     # non-ASCII path into different characters, and the test would compare the
-    # wrong thing.
+    # wrong thing. A new shortcut can be invisible to COM for a moment, so
+    # read it again before calling it empty.
     script = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
         "$e=[Text.Encoding]::UTF8;"
         "[Console]::Out.WriteLine([Convert]::ToBase64String($e.GetBytes($s.TargetPath)));"
         "[Console]::Out.WriteLine([Convert]::ToBase64String($e.GetBytes($s.WorkingDirectory)))"
     ) % ps_quote(lnk)
-    out = run_ps(script)
-    if out.returncode:
-        raise AssertionError("could not read shortcut: %s" % out.stderr.strip())
-    lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
-    if not lines:
-        return "", ""
-    decode = lambda value: base64.b64decode(value).decode("utf-8", "replace")
-    return decode(lines[0]), decode(lines[1]) if len(lines) > 1 else ""
+    deadline = time.time() + 10
+    while True:
+        out = run_ps(script)
+        if out.returncode:
+            raise AssertionError("could not read shortcut: %s" % out.stderr.strip())
+        lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+        if lines:
+            decode = lambda value: base64.b64decode(value).decode("utf-8", "replace")
+            return decode(lines[0]), decode(lines[1]) if len(lines) > 1 else ""
+        if time.time() >= deadline:
+            raise AssertionError("could not read the shortcut target at %s" % lnk)
+        time.sleep(0.3)
 
 
 def reg_command(reg_root):
@@ -181,13 +229,141 @@ def write_reg_command(reg_root, command):
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
 
 
-def find_edge():
-    for base in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES")):
-        if base:
-            path = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
-            if path.is_file():
-                return path
-    return None
+def find_browsers():
+    """Return the Chromium browsers on this PC, Edge first."""
+    found = []
+    seen = set()
+
+    def add(name, base, *parts):
+        if not base:
+            return
+        path = Path(base).joinpath(*parts)
+        if path.is_file() and norm(path) not in seen:
+            seen.add(norm(path))
+            found.append((name, path))
+
+    program_files = os.environ.get("PROGRAMFILES")
+    program_files_x86 = os.environ.get("PROGRAMFILES(X86)")
+    local = os.environ.get("LOCALAPPDATA")
+    for base in (program_files_x86, program_files):
+        add("Edge", base, "Microsoft", "Edge", "Application", "msedge.exe")
+    for base in (program_files, program_files_x86, local):
+        add("Chrome", base, "Google", "Chrome", "Application", "chrome.exe")
+    for base in (program_files, program_files_x86, local):
+        add("Brave", base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+    for base in (local, program_files, program_files_x86):
+        add("Vivaldi", base, "Vivaldi", "Application", "vivaldi.exe")
+    for base in (local, program_files, program_files_x86):
+        add("Opera", base, "Programs", "Opera", "opera.exe")
+        add("Opera", base, "Opera", "opera.exe")
+    return found
+
+
+def kill_browser(profile):
+    """Stop the browser started with this profile, and its child processes."""
+    script = (
+        "$needle='%s'.ToLower();"
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.CommandLine -and "
+        "$_.CommandLine.ToLower().Contains($needle) } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
+        "-ErrorAction SilentlyContinue }"
+    ) % ps_quote(str(profile))
+    try:
+        run_ps(script)
+    except Exception:  # noqa: BLE001 - the folder cleanup still runs
+        pass
+
+
+class NoPage(Exception):
+    """The browser started but did not render the page; another may work."""
+
+
+class PageServer:
+    """Serve the setup page with a reporter and keep what the page sends."""
+
+    def __init__(self, html, app_port):
+        self.html = html
+        self.app_port = app_port
+        self.report = None
+        self.lock = threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send_body(self, code, body=b"", content_type="text/plain"):
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path.startswith("/api/chesscom/status"):
+                    try:
+                        with urllib.request.urlopen(
+                                "http://127.0.0.1:%d/api/chesscom/status" %
+                                outer.app_port, timeout=8) as res:
+                            body = res.read()
+                            content_type = res.headers.get(
+                                "Content-Type", "application/json")
+                    except Exception as exc:  # noqa: BLE001 - show the reason
+                        self.send_body(502, str(exc).encode("utf-8"))
+                        return
+                    self.send_body(200, body, content_type)
+                    return
+                if self.path.split("?")[0] in ("/", "/chesscom.html"):
+                    self.send_body(200, outer.html.encode("utf-8"),
+                                   "text/html; charset=utf-8")
+                    return
+                self.send_body(404)
+
+            def do_POST(self):
+                if self.path != "/report":
+                    self.send_body(404)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                body = self.rfile.read(min(length, 65536)).decode("utf-8", "replace")
+                try:
+                    data = json.loads(body)
+                except ValueError:
+                    data = {"raw": body}
+                with outer.lock:
+                    outer.report = data
+                self.send_body(204)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc_info):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def clear(self):
+        with self.lock:
+            self.report = None
+
+    def wait(self, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self.lock:
+                if self.report is not None:
+                    return self.report
+            time.sleep(0.2)
+        return None
 
 
 class Machine:
@@ -211,7 +387,7 @@ class Machine:
         self.port = 0
         self.pid = 0
         self.out = None
-        self.edge_profile = self.root / "edge-profile"
+        self.browser_profile = self.root / "browser-profile"
 
     def env(self):
         env = dict(os.environ)
@@ -348,6 +524,8 @@ class Machine:
             if self.out:
                 self.out.close()
             delete_reg_tree(self.reg_root)
+            if self.browser_profile.exists():
+                kill_browser(self.browser_profile)
             if keep:
                 print("    kept: %s" % self.root)
             else:
@@ -357,7 +535,7 @@ class Machine:
                         break
                     time.sleep(0.4)
 
-    def check(self, live=False, edge=False):
+    def check(self, live=False, render=False):
         assert self.installed.is_file(), "installed exe is missing"
         assert self.installed.stat().st_size > 0, "installed exe is empty"
         assert not self.source.exists(), "the download is still there"
@@ -510,64 +688,94 @@ class Machine:
                 "a real game did not mark setup done"
             print("    a real game link cancelled the reminder")
 
-        if edge:
-            edge_exe = find_edge()
-            if edge_exe:
-                url = "http://127.0.0.1:%d/chesscom.html?auto=1" % self.port
-                chrome = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                          "AppleWebKit/537.36 (KHTML, like Gecko) "
-                          "Chrome/131.0.0.0 Safari/537.36")
-                firefox = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
-                           "Gecko/20100101 Firefox/133.0")
-                cases = [
-                    (None, "Microsoft Edge", STORE_IDS["edge"]),
-                    (chrome, "Chrome", STORE_IDS["chrome"]),
-                    (firefox, "Firefox", STORE_IDS["firefox"]),
-                    (chrome + " OPR/116.0.0.0", "Opera", STORE_IDS["opera"]),
-                    (chrome + " Vivaldi/6.8.3381.48", "Vivaldi", STORE_IDS["chrome"]),
-                ]
-                skipped = False
-                for index, (ua, name, store) in enumerate(cases):
-                    args = [str(edge_exe), "--headless=new", "--disable-gpu",
-                            "--no-first-run", "--virtual-time-budget=3000",
-                            "--user-data-dir=" + str(self.edge_profile / str(index))]
-                    if ua:
-                        args.append("--user-agent=" + ua)
-                    args += ["--dump-dom", url]
-                    # Edge dumps UTF-8. Letting Python decode with the console
-                    # code page raises on the first curly quote in the DOM.
-                    try:
-                        dump = subprocess.run(
-                            args, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=60)
-                    except subprocess.TimeoutExpired:
-                        print("    headless Edge did not answer; skipped the render check")
-                        skipped = True
-                        break
-                    # A broken or updating Edge exits with no page and no error.
-                    # The five stores are checked without a browser in
-                    # tools/test_setup_page.py, so this stays a bonus check.
-                    if not dump.stdout.strip():
-                        print("    headless Edge returned no page; skipped the render check")
-                        skipped = True
-                        break
-                    assert dump.returncode == 0, \
-                        "headless Edge failed for %s: %s" % (name, dump.stderr[-500:])
-                    # Check the filled-in text, not the script source that
-                    # contains the same browser names and status words.
-                    assert 'id="browserName">%s<' % name in dump.stdout, \
-                        "headless Edge rendered the wrong browser for %s" % name
-                    assert 'id="linkPill" class="pill good">On<' in dump.stdout, \
-                        "the page did not read the link status for %s" % name
-                    tag = re.search(r'<a[^>]*id="tampermonkey"[^>]*>', dump.stdout)
-                    assert tag, "the page has no Tampermonkey button for %s" % name
-                    href = re.search(r'href="([^"]+)"', tag.group(0))
-                    assert href and store in href.group(1), \
-                        "wrong store for %s: %r" % (name, href and href.group(1))
-                if not skipped:
-                    print("    headless Edge picked the right store for all five browsers")
+        if render:
+            self.check_render()
 
         return True
+
+    def check_render(self):
+        """Open the app's setup page in a real browser and read its result.
+
+        The browser must run the page's own script and fetch the link status
+        from the running app. The page sends the rendered text back, because
+        Edge's --dump-dom prints nothing on some builds.
+        """
+        browsers = find_browsers()
+        if not browsers:
+            print("    no Chromium browser found; skipped the render check")
+            return
+        page = http_text(self.port, "/chesscom.html?auto=1")
+        assert "</body>" in page, "the setup page has no closing body tag"
+        html = page.replace("</body>", RENDER_REPORTER + "</body>", 1)
+        last_error = None
+        for label, browser in browsers:
+            try:
+                self.render_page(label, browser, html)
+            except NoPage as exc:
+                last_error = exc
+                print("    %s could not render the page: %s" % (label, exc))
+                continue
+            print("    %s rendered the page and picked the right store for all five browsers"
+                  % label)
+            return
+        raise AssertionError("no installed browser checked the setup page: %s" % last_error)
+
+    def render_page(self, label, browser, html):
+        with PageServer(html, self.port) as server:
+            for index, (ua, name, store) in enumerate(RENDER_CASES):
+                server.clear()
+                profile = self.browser_profile / ("case%d" % index)
+                profile.mkdir(parents=True, exist_ok=True)
+                args = [str(browser), "--headless=new", "--disable-gpu",
+                        "--no-first-run", "--no-default-browser-check",
+                        "--disable-background-networking", "--disable-sync",
+                        "--disable-component-update", "--disable-extensions",
+                        "--disable-default-apps", "--mute-audio",
+                        "--user-data-dir=" + str(profile),
+                        "--user-agent=" + ua,
+                        "http://127.0.0.1:%d/chesscom.html?auto=1" % server.port]
+                report = None
+                try:
+                    try:
+                        subprocess.Popen(args, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL,
+                                         creationflags=CREATE_NO_WINDOW)
+                    except OSError as exc:
+                        raise NoPage("%s could not start: %s" % (label, exc))
+                    report = server.wait(30)
+                finally:
+                    kill_browser(profile)
+                    for _ in range(10):
+                        shutil.rmtree(profile, ignore_errors=True)
+                        if not profile.exists():
+                            break
+                        time.sleep(0.3)
+                if not report:
+                    raise NoPage("%s rendered no setup page for %s" % (label, name))
+                assert report.get("title") == "ChessReview setup", \
+                    "%s rendered the wrong page for %s: %r" % (label, name, report)
+                assert report.get("browser") == name, \
+                    "%s showed %r instead of %s" % (label, report.get("browser"), name)
+                assert report.get("pill") == "On" and "good" in report.get(
+                    "pillClass", "").split(), \
+                    "%s did not read the link status for %s: %r" % (label, name, report)
+                assert report.get("auto") is True, \
+                    "%s did not show the auto banner for %s" % (label, name)
+                assert store in str(report.get("store")), \
+                    "%s used the wrong store for %s: %r" % (label, name, report.get("store"))
+                assert report.get("installShown") is True, \
+                    "%s did not show the install folder for %s" % (label, name)
+                assert norm(report.get("install") or "") == norm(self.installed.parent), \
+                    "%s showed the wrong install folder for %s: %r" % (
+                        label, name, report.get("install"))
+                assert str(report.get("installHref", "")).endswith(
+                    "/chessreview.user.js"), \
+                    "%s has the wrong install button for %s: %r" % (
+                        label, name, report.get("installHref"))
+                assert str(report.get("pageUrl", "")).startswith(
+                    "http://127.0.0.1:%d/chesscom.html?auto=1" % server.port), \
+                    "%s did not open the auto setup page for %s: %r" % (
+                        label, name, report.get("pageUrl"))
 
 
 def main(argv):
@@ -576,7 +784,7 @@ def main(argv):
         exe = Path(argv.pop(0))
     live = "--live" in argv
     keep = "--keep" in argv
-    skip_edge = "--no-edge" in argv
+    skip_browser = "--no-browser" in argv
     only = ""
     if "--only" in argv:
         index = argv.index("--only")
@@ -608,7 +816,8 @@ def main(argv):
         try:
             machine.prepare(exe)
             machine.start()
-            machine.check(live=live and index == 0, edge=not skip_edge and index == 0)
+            machine.check(live=live and index == 0,
+                          render=not skip_browser and index == 0)
             print("[%s] PASS  one exe, shortcut + link follow, setup opens" % machine.name)
         except Exception as exc:  # noqa: BLE001 - report every machine, not just the first
             failures.append((machine.name, exc))

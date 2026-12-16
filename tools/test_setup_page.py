@@ -5,8 +5,8 @@
 Verifies that every element the script reaches for exists, that IDs are unique,
 that the page offers each supported browser's store, that the script parses, and
 that the real browser detection picks the right store for five user agents. The
-page is also rendered in a real browser by tools/sim_machines.py when Edge is
-able to start.
+page is also rendered in a real browser by tools/sim_machines.py when a
+Chromium browser is installed.
 """
 import json
 import os
