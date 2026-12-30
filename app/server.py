@@ -614,11 +614,20 @@ class Handler(BaseHTTPRequestHandler):
                     depth = int(depth)
                 except (TypeError, ValueError):
                     depth = settings["depth"]
+                nodes = body.get("nodes")
+                if nodes is not None:
+                    try:
+                        nodes = int(nodes)
+                    except (TypeError, ValueError):
+                        nodes = None
+                    if nodes is not None and nodes <= 0:
+                        nodes = None
                 import analyze
 
                 try:
                     result = analyze.evaluate_move(body.get("fen"), body.get("uci"),
-                                                   depth=depth, engine_path=engine_path or None)
+                                                   depth=depth, engine_path=engine_path or None,
+                                                   nodes=nodes)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, result)

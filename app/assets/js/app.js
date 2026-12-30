@@ -577,10 +577,13 @@ function renderReport() {
   table.innerHTML = html;
 
   const opening = r.opening && r.opening.name ? r.opening.name : '';
+  const engine = r.engine || {};
+  const reduced = engine.minDepth && engine.minDepth < engine.depth;
   // Shallow searches move the labels around (measured: depth 12-14 games agree
   // with a depth-24 reference only 62-77% of the time), so say so.
-  sub.textContent = (opening ? opening + ' \u00b7 ' : '') + 'depth ' + r.engine.depth +
-    (r.engine.depth < 16 ? ' \u00b7 shallow, labels can shift' : '');
+  sub.textContent = (opening ? opening + ' \u00b7 ' : '') + 'depth ' + engine.depth +
+    (reduced ? ' \u00b7 long game, reduced search' : '') +
+    (engine.depth < 16 ? ' \u00b7 shallow, labels can shift' : '');
   $('#analyzeBtn').textContent = 'Re-analyze';
   renderControls();
 }
@@ -1118,6 +1121,9 @@ async function playVariationMove(fen, uci) {
   if (currentPositionFen() !== fen) return;
   const depth = (state.report.engine && state.report.engine.depth) ||
     Number($('#depthSelect').value) || 18;
+  const nodeCap = state.report.engine && Number(state.report.engine.nodeBudget);
+  const body = { fen, uci, depth };
+  if (Number.isFinite(nodeCap) && nodeCap > 0) body.nodes = nodeCap;
   const basePly = state.variation ? state.variation.basePly : state.ply;
   const baseFen = state.variation ? state.variation.baseFen : fen;
   const prevMoves = state.variation ? state.variation.moves.slice() : [];
@@ -1129,7 +1135,7 @@ async function playVariationMove(fen, uci) {
   highlight();
   renderControls();
   try {
-    const res = await api('/api/evaluate', { fen, uci, depth });
+    const res = await api('/api/evaluate', body);
     if (seq !== state.variationSeq) return;
     state.variation = {
       basePly, baseFen,

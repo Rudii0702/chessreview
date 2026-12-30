@@ -39,7 +39,7 @@ def _captured_name(board, move):
 
 def _fork_targets(board, move, mover_color):
     """Enemy pieces the moved piece attacks after landing (worth >= 3)."""
-    probe = board.copy()
+    probe = board.copy(stack=False)
     probe.push(move)
     attacked = probe.attacks(move.to_square)
     targets = []
@@ -80,7 +80,7 @@ def _pin(board, move):
     else:
         return None
 
-    probe = board.copy()
+    probe = board.copy(stack=False)
     probe.push(move)
     for direction in rays:
         pinned = None
@@ -114,7 +114,7 @@ def describe_move(board, move, limit=3):
 
     Every phrase is a fact about the position after the move; nothing is guessed.
     """
-    probe = board.copy()
+    probe = board.copy(stack=False)
     probe.push(move)
     if probe.is_checkmate():
         return ["checkmate"]
@@ -165,7 +165,7 @@ def narrate_line(board, ucis, limit=6):
     """The engine's continuation as (move, why) pairs, stopping at the first
     move that cannot be played on this board."""
     out = []
-    probe = board.copy()
+    probe = board.copy(stack=False)
     for uci in ucis:
         if len(out) >= limit:
             break
@@ -295,7 +295,7 @@ def _reply(board, reply, mover_color):
         "mate": False,
         "fork": None,
     }
-    probe = board.copy()
+    probe = board.copy(stack=False)
     probe.push(reply)
     info["mate"] = probe.is_checkmate()
     forks = _fork_targets(board, reply, board.turn)

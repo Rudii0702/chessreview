@@ -48,6 +48,23 @@ DEEP_DEPTH = 24  # from here the pool widens and the verify pass stops paying of
 # letting quiet positions reach depth 30.
 NODE_BUDGET = {30: 6_000_000}
 
+# Total node allowance for a whole review. Short games stay under these limits
+# and search every position at the chosen depth. Games with many moves share
+# the allowance: easy positions still reach the full depth, while harder ones
+# stop before it, so the review finishes in reasonable time. The report keeps
+# the lowest depth any position actually reached.
+REVIEW_NODE_TOTAL = {
+    16: 26_000_000,
+    18: 42_000_000,
+    20: 66_000_000,
+    22: 104_000_000,
+    24: 156_000_000,
+    26: 224_000_000,
+    30: 300_000_000,
+}
+MIN_POSITION_NODES = 90_000
+VERIFY_NODE_BUDGET = 600_000
+
 MATE_CP = 10000
 
 # Chess.com's Classification V2 expected-points bands. A band is only entered if
@@ -104,7 +121,9 @@ class Engine:
                 cp = (MATE_CP - 100 * abs(capped)) * (1 if mate > 0 else -1)
             else:
                 cp, mate = white.score(), None
-            lines.append({"cp": cp, "mate": mate, "pv": [m.uci() for m in info.get("pv", [])]})
+            lines.append({"cp": cp, "mate": mate,
+                          "pv": [m.uci() for m in info.get("pv", [])],
+                          "depth": int(info.get("depth") or depth)})
         # python-chess returns MultiPV lines best-first for the side to move.
         # Never re-sort by White's score: for a black-to-move position that would
         # reverse the ranking and pick White's favourite move as "best".
@@ -147,7 +166,7 @@ def move_accuracy(ep_before, ep_after):
 
 def pv_material_loss(board_before, pv, mover_color, plies=10):
     """Material the mover ends up down after the engine's continuation."""
-    board = board_before.copy()
+    board = board_before.copy(stack=False)
     start = material_from(board, mover_color)
     for uci in pv[:plies]:
         try:
@@ -161,7 +180,7 @@ def pv_material_loss(board_before, pv, mover_color, plies=10):
 
 
 def san_line(board, pv_ucis, limit=8):
-    b = board.copy()
+    b = board.copy(stack=False)
     out = []
     for uci in pv_ucis[:limit]:
         try:
@@ -279,10 +298,10 @@ def backfill_line_squares(report, pgn_text):
     if game is None:
         return False
     board = game.board()
-    positions = [board.copy()]
+    positions = [board.copy(stack=False)]
     for move in game.mainline_moves():
         board.push(move)
-        positions.append(board.copy())
+        positions.append(board.copy(stack=False))
 
     for entry in pending:
         try:
@@ -291,7 +310,7 @@ def backfill_line_squares(report, pgn_text):
             continue
         if not 1 <= ply < len(positions):
             continue
-        probe = positions[ply - 1].copy()
+        probe = positions[ply - 1].copy(stack=False)
         for step in entry["coach"]["notes"]["line"]:
             if "uci" in step:
                 move = chess.Move.from_uci(step["uci"])
@@ -307,14 +326,35 @@ def backfill_line_squares(report, pgn_text):
 
 def _pack_lines(lines):
     if not lines:
-        lines = [{"cp": 0, "mate": None, "pv": []}]
+        lines = [{"cp": 0, "mate": None, "pv": [], "depth": 0}]
     return {
         "best": lines[0]["pv"][0] if lines[0]["pv"] else None,
         "cp": lines[0]["cp"],
         "mate": lines[0]["mate"],
         "pv": lines[0]["pv"],
         "lines": lines,
+        "depth": max((int(line.get("depth") or 0) for line in lines), default=0),
     }
+
+
+def review_node_budget(depth, position_count):
+    """Per-position node cap for a review of this many positions."""
+    budget = NODE_BUDGET.get(depth)
+    if depth in REVIEW_NODE_TOTAL:
+        share = max(MIN_POSITION_NODES,
+                    REVIEW_NODE_TOTAL[depth] // max(1, position_count))
+        budget = min(budget, share) if budget else share
+    return budget
+
+
+def _book_move(before, after, move):
+    """(is_theory, book_hit, book_after) for one move."""
+    book_hit = openings.lookup(before)
+    book_after = openings.lookup(after)
+    theory = move.uci() in openings.book_moves(before)
+    if not theory and book_after is not None and not book_hit:
+        theory = True
+    return theory, book_hit, book_after
 
 
 class EnginePool:
@@ -329,12 +369,30 @@ class EnginePool:
         cpus = os.cpu_count() or 4
         count = int(workers or max(2, min(10, cpus - 2)))
         self.engines = []
-        try:
-            for _ in range(count):
-                self.engines.append(Engine(path, threads=1, hash_mb=hash_mb))
-        except BaseException:
+        errors = []
+        lock = threading.Lock()
+
+        def start():
+            try:
+                engine = Engine(path, threads=1, hash_mb=hash_mb)
+            except BaseException as exc:  # noqa: BLE001 - re-raised below
+                with lock:
+                    errors.append(exc)
+                return
+            with lock:
+                self.engines.append(engine)
+
+        # Start all engines together: Stockfish takes about a second to load
+        # its network, and doing ten or eighteen in a row made every review
+        # wait ten to twenty seconds before the first position even began.
+        starters = [threading.Thread(target=start, daemon=True) for _ in range(count)]
+        for thread in starters:
+            thread.start()
+        for thread in starters:
+            thread.join()
+        if errors:
             self.close()
-            raise
+            raise errors[0]
         self.name = self.engines[0].name if self.engines else "Stockfish"
 
     def analyse_many(self, boards, depth, multipv=1, progress=None, cancel=None,
@@ -408,7 +466,7 @@ def close_eval_engines():
         pool.close()
 
 
-def evaluate_move(fen, uci, depth=18, engine_path=None):
+def evaluate_move(fen, uci, depth=18, engine_path=None, nodes=None):
     """Evaluate a different move from one position, using the review rules.
 
     This is for the try-a-move board: it uses the same expected-points bands
@@ -440,8 +498,15 @@ def evaluate_move(fen, uci, depth=18, engine_path=None):
         depth = 18
     depth = max(6, min(MAX_DEPTH, depth))
     budget = NODE_BUDGET.get(depth)
+    if nodes is not None:
+        try:
+            # A long game's review shares a per-position cap; use the same cap
+            # here so a trial move is judged at the same search strength.
+            budget = max(10_000, min(20_000_000, int(nodes)))
+        except (TypeError, ValueError):
+            pass
 
-    after = board.copy()
+    after = board.copy(stack=False)
     after.push(move)
     key = os.path.abspath(path)
     with _EVAL_LOCK:
@@ -488,18 +553,14 @@ def evaluate_move(fen, uci, depth=18, engine_path=None):
     is_top = bool(best_uci) and move.uci() == best_uci
     only_move = board.legal_moves.count() == 1
 
-    book_hit = openings.lookup(board)
-    book_after = openings.lookup(after)
-    theory = move.uci() in openings.book_moves(board)
-    if not theory and book_after is not None and not book_hit:
-        theory = True
+    theory, book_hit, book_after = _book_move(board, after, move)
     named = book_hit or book_after
     opening_here = named[1] if named else ""
 
     sac = sacrifice_amount(board, move)
     # Material the mover is down after the move and the engine's continuation.
     # Start from the board after the move: the reply line belongs to that board.
-    loss_board = after.copy()
+    loss_board = after.copy(stack=False)
     start_material = material_from(loss_board, board.turn)
     for step_uci in e_after["pv"][:10]:
         try:
@@ -613,10 +674,10 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
         raise ValueError("That game has no moves.")
 
     board = game.board()
-    positions = [board.copy()]
+    positions = [board.copy(stack=False)]
     for move in moves:
         board.push(move)
-        positions.append(board.copy())
+        positions.append(board.copy(stack=False))
 
     path = find_engine(engine_path)
     if not path:
@@ -624,12 +685,15 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
                            "or set the engine path in Accounts & settings.")
 
     depth = max(6, min(MAX_DEPTH, int(depth)))
-    budget = NODE_BUDGET.get(depth)
-    # The verify pass re-checks borderline moves at depth + 4. Past depth 22 that
-    # would be no deeper than the main pass, so it is pure extra wait.
+    budget = review_node_budget(depth, len(positions))
+    # The second-line check gives Great/Brilliant their "only good move" and
+    # sacrifice rules. Re-checking many borderline moves at depth + 4 with two
+    # lines was by far the slowest part of a review (12 positions spent longer
+    # than the whole game), so only likely special moves are checked, at a
+    # small depth step and with a node cap. Past depth 22 this is not useful.
     verify = verify and depth < 22
-    verify_depth = min(depth + 4, 22)
-    verify_cap = 12
+    verify_depth = min(depth + 2, 22)
+    verify_cap = 8
 
     # A pool of single-threaded engines: one position per engine, in parallel.
     # Deep searches are slow per position, so widen the pool to every free core
@@ -646,35 +710,59 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
                                 nodes=budget)
         evals = [_pack_lines(lines) for lines in raw]
 
-        # Pass 2: re-check only the positions that are actually close, deeper and
-        # with two lines, which is what the Great/only-move rules need.
+        # Pass 2: only likely Brilliant/Great moves need a second line for the
+        # "only good move" and sacrifice rules. Check the position before the
+        # move; no other move's label depends on a second line.
         if verify:
-            need = set()
-            for i in range(1, len(positions)):
-                sign = 1 if positions[i - 1].turn == chess.WHITE else -1
-                before = evals[i - 1]
-                after = evals[i]
+            candidates = []
+            for i, move in enumerate(moves):
+                before_pos, after_pos = positions[i], positions[i + 1]
+                e_before, e_after = evals[i], evals[i + 1]
+                sign = 1 if before_pos.turn == chess.WHITE else -1
                 ep_before = expected_points(
-                    sign * before["cp"],
-                    sign * before["mate"] if before["mate"] is not None else None)
+                    sign * e_before["cp"],
+                    sign * e_before["mate"] if e_before["mate"] is not None else None)
                 ep_after = expected_points(
-                    sign * after["cp"],
-                    sign * after["mate"] if after["mate"] is not None else None)
+                    sign * e_after["cp"],
+                    sign * e_after["mate"] if e_after["mate"] is not None else None)
                 delta = max(0.0, ep_before - ep_after)
-                # Below 0.02 the label is settled (Best/Excellent); above 0.35 it is
-                # a blunder whatever the exact number is.
-                if 0.02 < delta < 0.35:
-                    need.add(i - 1)
-                    need.add(i)
-            indices = sorted(need)[:verify_cap]
+                best_uci = e_before["best"]
+                if not best_uci or move.uci() != best_uci or delta > 0.02:
+                    continue
+                if before_pos.legal_moves.count() == 1:
+                    continue
+                turned = ep_before <= 0.45 and ep_after >= 0.55
+                took = ep_before < 0.85 <= ep_after
+                maybe_brilliant = ep_after >= 0.40 and ep_before <= 0.90
+                maybe_great = (not turned and not took and ep_after >= 0.55
+                               and ep_before < 0.92 and delta <= 0.01)
+                if not maybe_brilliant and not maybe_great:
+                    continue
+                # Book moves can never be Great or Brilliant, and the book test
+                # is cheap, so drop them before spending an engine search.
+                theory, _, _ = _book_move(before_pos, after_pos, move)
+                if theory:
+                    continue
+                if maybe_brilliant and sacrifice_amount(before_pos, move) >= 1.0:
+                    # Sacrifice candidates come first: there are usually fewer
+                    # of them and they are the most valuable second lines.
+                    candidates.append((0, i))
+                elif maybe_great:
+                    candidates.append((1, i))
+            indices = [i for _, i in sorted(candidates)[:verify_cap]]
             if indices:
+                if progress:
+                    progress(len(positions), len(positions) + len(indices))
                 refined = pool.analyse_many(
                     [positions[i] for i in indices], verify_depth, multipv=2,
                     progress=progress, cancel=cancel,
                     offset=len(positions), total=len(positions) + len(indices),
+                    nodes=VERIFY_NODE_BUDGET,
                 )
                 for idx, lines in zip(indices, refined):
                     evals[idx] = _pack_lines(lines)
+            elif progress:
+                progress(len(positions), len(positions))
     finally:
         pool.close()
 
@@ -729,11 +817,7 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
         # us on a position that is itself inside a named line (covers the last
         # move of a variation and simple transpositions). No ply cutoff: theory
         # runs as deep as the table does.
-        book_hit = openings.lookup(before)
-        book_after = openings.lookup(after)
-        theory = move.uci() in openings.book_moves(before)
-        if not theory and book_after is not None and not book_hit:
-            theory = True
+        theory, book_hit, book_after = _book_move(before, after, move)
         named = book_hit or book_after
         opening_here = named[1] if named else opening_name
         sac = sacrifice_amount(before, move)
@@ -825,10 +909,16 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
     acc = {c: round(accuracy_of(accuracies[c], weights[c]), 1) for c in ("white", "black")}
     acpl = {c: (int(round(sum(losses[c]) / len(losses[c]))) if losses[c] else 0)
             for c in ("white", "black")}
+    # Positions with a proven mate can stop early without being capped, so only
+    # count ordinary positions when reporting the lowest depth reached.
+    reached = [e["depth"] for e in evals
+               if e.get("depth") and e.get("mate") is None]
+    min_depth = min(reached) if reached else depth
 
     return {
         "version": ANALYZER_VERSION,
         "engine": {"name": engine_name, "depth": depth,
+                   "minDepth": min_depth,
                    "verifyDepth": verify_depth if verify else None,
                    "nodeBudget": budget},
         "headers": {
