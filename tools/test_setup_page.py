@@ -101,6 +101,8 @@ def main():
         ("auto banner", 'id="autoNote"'),
         ("install button", "Install the button"),
         ("bookmarklet", "javascript:(function()"),
+        ("lichess bookmarklet", 'id="bookmarkletLichess"'),
+        ("session header", "X-ChessReview-Token"),
         ("approval note", "does not let a page press Add"),
     ]:
         assert needle in html, "the page has no %s" % label

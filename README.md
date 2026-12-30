@@ -21,6 +21,21 @@ piece you want.
 Trying moves is temporary. It never changes the saved review, accuracy, graph or
 move list.
 
+## Review tools
+
+- **Import and export PGN.** Import games from a `.pgn` file or pasted text, and
+  export a reviewed game as an annotated PGN with labels, comments and
+  evaluations.
+- **Practice mistakes.** Re-play positions from your own blunders, misses and
+  mistakes and try to find the best move.
+- **Progress.** See accuracy over time, results by colour and time control, and
+  openings where you score worst.
+- **Key moments.** Each review lists a few turning points and your accuracy in
+  the opening, middlegame and endgame.
+- **Cancel and resume.** Stop a long review and pick it up again later, even
+  after closing the app.
+- **Review speed.** Choose Quiet, Balanced or Fast in **Accounts & settings**.
+
 ## Download
 
 Grab `ChessReview.exe` from the [latest release](../../releases/latest) and run it.
@@ -54,12 +69,13 @@ the next launch is the new version. Nothing to click, nothing to reinstall. The
 update replaces the exe in `%LOCALAPPDATA%\Programs\ChessReview`, so the Start
 menu shortcut and the `chessreview:` link keep working without a change.
 
-## Open chess.com games from chess.com
+## Open chess.com or lichess games from the browser
 
-ChessReview can put an **Open in ChessReview** button on chess.com game pages,
-so a finished game opens in the app ready to review instead of being clicked
-through again. It works in Chrome, Edge, Firefox, Brave, Opera and Vivaldi
-&mdash; and there is a bookmark that works in any browser with no extension.
+ChessReview can put an **Open in ChessReview** button on chess.com and lichess
+game pages, so a finished game opens in the app ready to review instead of being
+clicked through again. It works in Chrome, Edge, Firefox, Brave, Opera and
+Vivaldi &mdash; and there are bookmarks for both sites that work in any browser
+with no extension.
 
 1. On a new install the setup page opens by itself on the first launch. If you
    close it before you install the button, the next normal launch (not one

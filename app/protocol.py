@@ -45,12 +45,15 @@ def _running_path():
     return os.path.join(store.data_dir(), "running.json")
 
 
-def write_running(port):
-    """Record where this instance listens, so a second launch can find it."""
+def write_running(port, token=""):
+    """Record where this instance listens and its session code for a hand-off."""
     path = _running_path()
     try:
+        info = {"pid": os.getpid(), "port": int(port)}
+        if token:
+            info["token"] = str(token)
         with open(path + ".new", "w", encoding="utf-8") as fh:
-            json.dump({"pid": os.getpid(), "port": int(port)}, fh)
+            json.dump(info, fh)
         os.replace(path + ".new", path)
     except OSError:
         pass  # a missing hand-off file only costs one extra launch
@@ -75,11 +78,13 @@ def handoff(link, timeout=4.0):
     was killed) or an older build without /api/open simply returns False, and
     the caller starts normally with the game loaded.
     """
+    token = ""
     try:
         with open(_running_path(), encoding="utf-8") as fh:
             info = json.load(fh)
         port = int(info["port"])
         pid = int(info.get("pid") or 0)
+        token = str(info.get("token") or "")
         if not 1 <= port <= 65535:
             return False
     except (OSError, ValueError, TypeError, KeyError):
@@ -95,9 +100,12 @@ def handoff(link, timeout=4.0):
             pass
 
     body = json.dumps({"url": link}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-ChessReview-Token"] = token
     req = urllib.request.Request(
         "http://127.0.0.1:%d/api/open" % port, data=body,
-        headers={"Content-Type": "application/json"}, method="POST",
+        headers=headers, method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:

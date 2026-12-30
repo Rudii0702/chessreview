@@ -33,6 +33,7 @@ import coach as coach_mod
 import openings
 from chessmath import PIECE_VALUE, exchange_value, material, material_from, sacrifice_amount
 from engine_find import find_engine
+from errors import Cancelled
 from labels import ANALYZER_VERSION, CLASS_LABEL, CLASS_ORDER, MAX_DEPTH
 
 # This build has no console of its own, and Windows gives every console subprocess
@@ -48,6 +49,21 @@ REVIEW_WORKERS = 8
 # 32 MB per worker matched 64/128 MB at these depths while lowering memory use
 # and the work done when each engine starts.
 REVIEW_HASH_MB = 32
+
+
+def review_workers(mode=None, cpus=None):
+    """How many Stockfish workers a review may use for a speed mode.
+
+    Quiet keeps the CPU (and the fans) calm, Balanced is the tuned default, and
+    Fast spends more of a big machine to finish sooner.
+    """
+    count = max(1, int(cpus or os.cpu_count() or 4))
+    mode = str(mode or "balanced").lower()
+    if mode == "quiet":
+        return max(1, min(2, count))
+    if mode == "fast":
+        return max(2, min(16, max(4, count - 4)))
+    return max(2, min(REVIEW_WORKERS, count - 2))
 
 # Pure depth stops being usable past 26 (a 57-move game took 84s at 26 and would
 # take minutes at 28+), so the top level asks for depth 30 and stops each
@@ -404,14 +420,19 @@ class EnginePool:
         self.name = self.engines[0].name if self.engines else "Stockfish"
 
     def analyse_many(self, boards, depth, multipv=1, progress=None, cancel=None,
-                     offset=0, total=0, nodes=None):
+                     offset=0, total=0, nodes=None, prefilled=None):
         results = [None] * len(boards)
+        if isinstance(prefilled, list) and len(prefilled) == len(boards):
+            results = list(prefilled)
         tasks = queue.Queue()
         for i in range(len(boards)):
-            tasks.put(i)
-        done = [0]
+            if results[i] is None:
+                tasks.put(i)
+        done = [sum(1 for r in results if r is not None)]
         lock = threading.Lock()
         errors = []
+        if progress and done[0] and total:
+            progress(offset + done[0], total)
 
         def work(eng):
             while True:
@@ -442,7 +463,8 @@ class EnginePool:
         if errors:
             raise errors[0]
         if cancel is not None and cancel():
-            raise RuntimeError("cancelled")
+            # Keep whatever finished so the review can resume from here.
+            raise Cancelled("cancelled", results)
         missing = [i for i, r in enumerate(results) if r is None]
         if missing:
             # Every task index is consumed exactly once, so this can only happen
@@ -672,7 +694,7 @@ def evaluate_move(fen, uci, depth=18, engine_path=None, nodes=None):
 
 
 def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=None,
-                cancel=None, verify=True):
+                cancel=None, verify=True, saved=None, on_partial=None):
     game = chess.pgn.read_game(io.StringIO(pgn_text))
     if game is None:
         raise ValueError("Could not read that PGN.")
@@ -709,10 +731,22 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
     pool = EnginePool(path, workers=workers, hash_mb=REVIEW_HASH_MB)
     engine_name = pool.name
     try:
-        # Pass 1: every position, single best line.
-        raw = pool.analyse_many(positions, depth, multipv=1, progress=progress, cancel=cancel,
-                                total=len(positions) + (verify_cap if verify else 0),
-                                nodes=budget)
+        # Pass 1: every position, single best line. A cancelled review handed
+        # its finished positions back through `saved`, so only the rest runs.
+        prefilled = None
+        if isinstance(saved, list) and len(saved) == len(positions):
+            prefilled = [entry if isinstance(entry, list) and entry else None
+                         for entry in saved]
+        try:
+            raw = pool.analyse_many(positions, depth, multipv=1, progress=progress,
+                                    cancel=cancel,
+                                    total=len(positions) + (verify_cap if verify else 0),
+                                    nodes=budget, prefilled=prefilled)
+        except Cancelled as exc:
+            if on_partial is not None:
+                on_partial((exc.partial or [])[:len(positions)])
+            raise
+        pass1_raw = list(raw)
         evals = [_pack_lines(lines) for lines in raw]
 
         # Pass 2: only likely Brilliant/Great moves need a second line for the
@@ -758,12 +792,19 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
             if indices:
                 if progress:
                     progress(len(positions), len(positions) + len(indices))
-                refined = pool.analyse_many(
-                    [positions[i] for i in indices], verify_depth, multipv=2,
-                    progress=progress, cancel=cancel,
-                    offset=len(positions), total=len(positions) + len(indices),
-                    nodes=VERIFY_NODE_BUDGET,
-                )
+                try:
+                    refined = pool.analyse_many(
+                        [positions[i] for i in indices], verify_depth, multipv=2,
+                        progress=progress, cancel=cancel,
+                        offset=len(positions), total=len(positions) + len(indices),
+                        nodes=VERIFY_NODE_BUDGET,
+                    )
+                except Cancelled:
+                    # Pass 1 is complete; save it so a resume repeats only the
+                    # small second-line check.
+                    if on_partial is not None:
+                        on_partial(pass1_raw)
+                    raise
                 for idx, lines in zip(indices, refined):
                     evals[idx] = _pack_lines(lines)
             elif progress:

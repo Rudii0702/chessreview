@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         ChessReview — review chess.com games
 // @namespace    https://github.com/Rudii0702/chessreview
-// @version      1.2.3
-// @description  Adds an "Open in ChessReview" button beside chess.com's Game Review.
+// @version      1.3.0
+// @description  Adds an "Open in ChessReview" button on chess.com and lichess game pages.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
+// @match        https://lichess.org/*
 // @noframes
 // @run-at       document-idle
 // @grant        none
@@ -123,7 +124,7 @@
     return el;
   }
 
-  function makePill() {
+  function makePill(getUrl) {
     var el = document.createElement('button');
     el.id = 'cr-open-review';
     // styleButton writes cssText, so the geometry has to come after it.
@@ -137,9 +138,30 @@
     el.addEventListener('click', function (event) {
       event.preventDefault();
       event.stopPropagation();
-      openLink(currentGame(), el);
+      openLink((getUrl && getUrl()) || currentGame(), el);
     });
     return el;
+  }
+
+  var onLichess = /(^|\.)lichess\.org$/i.test(location.hostname);
+  var lichessPill = null;
+
+  function lichessGame() {
+    var m = location.pathname.match(/^\/([A-Za-z0-9]{8})(?:\/(?:white|black))?\/?$/);
+    if (!m) return null;
+    if (/^(analysis|training|practice|learn|broadcast|swiss|streamer)$/i.test(m[1])) return null;
+    return 'https://lichess.org/' + m[1];
+  }
+
+  function syncLichess() {
+    var url = lichessGame();
+    if (!url) {
+      if (lichessPill) { lichessPill.remove(); lichessPill = null; }
+      return;
+    }
+    if (lichessPill && lichessPill.isConnected) return;
+    lichessPill = makePill(lichessGame);
+    document.body.appendChild(lichessPill);
   }
 
   function reviewControl() {
@@ -173,6 +195,7 @@
   }
 
   function sync() {
+    if (onLichess) { syncLichess(); return; }
     // A leftover from a previous injection must not become a duplicate ID.
     var stale = document.getElementById('cr-open-review-inline');
     if (stale && stale !== inline) stale.remove();

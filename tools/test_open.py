@@ -136,6 +136,68 @@ def check_records():
     print("ok  registry command quotes the exe and passes the whole URI")
 
 
+def check_lichess():
+    direct = opener.parse("https://lichess.org/AbCd1234")
+    assert direct == {"site": "lichess", "kind": "game", "id": "AbCd1234",
+                      "url": "https://lichess.org/AbCd1234"}, direct
+    coloured = opener.parse("https://lichess.org/AbCd1234/black?x=1")
+    assert coloured["url"] == "https://lichess.org/AbCd1234" and coloured["id"] == "AbCd1234"
+    inner = opener.urllib.parse.quote("https://lichess.org/AbCd1234/white", safe="")
+    assert opener.parse("chessreview://open?url=" + inner)["site"] == "lichess"
+    for bad in ("https://lichess.org/analysis", "https://lichess.org/training",
+                "https://lichess.org/@/hikaru", "https://lichess.org/AbCd123",
+                "https://lichess.org/AbCd12345"):
+        try:
+            opener.parse(bad)
+        except opener.LinkError:
+            continue
+        raise AssertionError("accepted a bad lichess link: %r" % bad)
+
+    pgn = """[Event "Rated blitz game"]
+[Site "https://lichess.org/AbCd1234"]
+[Date "2026.01.02"]
+[UTCTime "10:20:30"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[WhiteElo "1600"]
+[BlackElo "1500"]
+[TimeControl "300+3"]
+[ECO "C20"]
+[Opening "King's Pawn Game"]
+[Variant "Standard"]
+
+1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0
+"""
+    target = opener.parse("https://lichess.org/AbCd1234")
+    record = opener._from_lichess_pgn(target, pgn, "alice")
+    assert record["id"] == "lichess:AbCd1234" and record["site"] == "lichess"
+    assert record["white"] == "alice" and record["black"] == "bob"
+    assert record["user_color"] == "white"
+    assert record["result"] == "1-0" and record["time_class"] == "blitz"
+    assert record["time_control"] == "300+3" and record["white_elo"] == 1600
+    assert record["opening"] == "King's Pawn Game" and record["played_at"] > 0
+    assert record["url"] == "https://lichess.org/AbCd1234"
+    assert uci_hash(record["pgn"])[0] == 7
+    assert opener._from_lichess_pgn(target, pgn, "bob")["user_color"] == "black"
+    assert opener._from_lichess_pgn(target, pgn, "")["user_color"] == "white"
+
+    try:
+        opener._from_lichess_pgn(target, pgn.replace('"Standard"', '"Antichess"'), "alice")
+    except opener.LinkError as exc:
+        assert "standard" in str(exc).lower(), str(exc)
+    else:
+        raise AssertionError("accepted an Antichess game")
+    unfinished = pgn.replace('[Result "1-0"]', '[Result "*"]').replace(" 1-0", " *")
+    try:
+        opener._from_lichess_pgn(target, unfinished, "alice")
+    except opener.LinkError as exc:
+        assert "in progress" in str(exc), str(exc)
+    else:
+        raise AssertionError("accepted an unfinished lichess game")
+    print("ok  lichess links parse and become normal game records")
+
+
 def check_handoff():
     class Fake(http.server.BaseHTTPRequestHandler):
         body = b'{"queued": true}'
@@ -203,6 +265,7 @@ if __name__ == "__main__":
     check_parse()
     check_tcn()
     check_records()
+    check_lichess()
     check_handoff()
     if "--live" in sys.argv:
         check_live()

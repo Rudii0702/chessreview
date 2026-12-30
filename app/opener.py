@@ -24,6 +24,17 @@ GAME_URL = re.compile(
     r"^https?://(?:www\.)?chess\.com/(?:game|analysis/game)/(live|daily)/(\d{1,20})(?:[/?#].*)?$",
     re.I,
 )
+LICHESS_URL = re.compile(
+    r"^https?://(?:www\.)?lichess\.org/([A-Za-z0-9]{8})(?:/(?:white|black))?/?(?:[?#].*)?$",
+    re.I,
+)
+# Eight-letter words that are lichess pages, not games.
+LICHESS_PAGES = {
+    "analysis", "training", "practice", "learn", "play", "broadcast", "study", "forum",
+    "video", "streamer", "paste", "editor", "games", "features", "mobile", "donate",
+    "account", "login", "signup", "inbox", "tournament", "simul", "swiss", "support",
+    "contact", "privacy", "changelog", "development", "patron", "appeal", "security",
+}
 
 # The two-character alphabet used by TCN. One character is a square (a1 is 0),
 # and the extra characters encode promotions and drops.
@@ -61,24 +72,33 @@ def parse(text):
         return parse(inner)
 
     match = GAME_URL.match(raw)
-    if not match:
-        raise LinkError("That link is not a chess.com game.")
-    kind = match.group(1).lower()
-    game_id = match.group(2)
-    return {
-        "site": "chesscom",
-        "kind": kind,
-        "id": game_id,
-        # Rebuilt from the validated pieces rather than using the input, so a
-        # query string can never tag along into a request.
-        "url": "https://www.chess.com/game/%s/%s" % (kind, game_id),
-    }
+    if match:
+        kind = match.group(1).lower()
+        game_id = match.group(2)
+        return {
+            "site": "chesscom",
+            "kind": kind,
+            "id": game_id,
+            # Rebuilt from the validated pieces rather than using the input, so a
+            # query string can never tag along into a request.
+            "url": "https://www.chess.com/game/%s/%s" % (kind, game_id),
+        }
+    match = LICHESS_URL.match(raw)
+    if match and match.group(1).lower() not in LICHESS_PAGES:
+        game_id = match.group(1)
+        return {
+            "site": "lichess",
+            "kind": "game",
+            "id": game_id,
+            "url": "https://lichess.org/%s" % game_id,
+        }
+    raise LinkError("That link is not a chess.com or lichess game.")
 
 
 # ---------------------------------------------------------------- http
 
-def _get_json(url, timeout=12, referer=None):
-    headers = {"User-Agent": UA, "Accept": "*/*"}
+def _get(url, accept="*/*", timeout=12, referer=None, site="chess.com", allow_404=False):
+    headers = {"User-Agent": UA, "Accept": accept}
     if referer:
         headers["Referer"] = referer
     last = None
@@ -89,20 +109,27 @@ def _get_json(url, timeout=12, referer=None):
                 body = res.read()
                 if (res.headers.get("Content-Encoding") or "").lower() == "gzip":
                     body = gzip.decompress(body)
-            return json.loads(body.decode("utf-8"))
+            return body.decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return {}
-            last = "chess.com returned HTTP %s" % exc.code
+                if allow_404:
+                    return ""
+                return ""
+            last = "%s returned HTTP %s" % (site, exc.code)
             if exc.code not in (403, 429, 500, 502, 503, 504):
                 break
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last = "could not reach chess.com (%s)" % getattr(exc, "reason", exc)
-        except ValueError:
-            last = "chess.com returned something that wasn't a game"
+            last = "could not reach %s (%s)" % (site, getattr(exc, "reason", exc))
         if attempt == 0:
             time.sleep(0.8)
-    raise LinkError((last or "chess.com did not answer") + ". Try again in a moment.")
+    raise LinkError((last or "%s did not answer" % site) + ". Try again in a moment.")
+
+
+def _get_json(url, timeout=12, referer=None):
+    try:
+        return json.loads(_get(url, timeout=timeout, referer=referer) or "{}")
+    except ValueError:
+        raise LinkError("chess.com returned something that wasn't a game.")
 
 
 def _callback(target):
@@ -203,7 +230,9 @@ def _int(value):
 
 
 def _time_class(time_control):
-    base = str(time_control or "").split("+")[0]
+    base = str(time_control or "").split("+")[0].strip()
+    if base == "-":
+        return "daily"
     try:
         seconds = int(base)
     except ValueError:
@@ -415,10 +444,68 @@ def _from_archive(target, game, username):
     )
 
 
+def _from_lichess_pgn(target, pgn_text, username):
+    import chess.pgn
+
+    parsed = chess.pgn.read_game(io.StringIO(pgn_text or ""))
+    if parsed is None or next(iter(parsed.mainline_moves()), None) is None:
+        raise LinkError("That game has no moves to review.")
+    h = parsed.headers
+    variant = str(h.get("Variant") or "").strip()
+    if variant and variant.lower() not in ("standard", "chess", "from position"):
+        raise LinkError("That's a %s game — ChessReview only reviews standard chess." % variant)
+    result = str(h.get("Result") or "").strip()
+    if result not in ("1-0", "0-1", "1/2-1/2"):
+        raise LinkError(
+            "That game is still in progress — finish it, then click the button again."
+        )
+    white = (h.get("White") or "").strip().lower()
+    black = (h.get("Black") or "").strip().lower()
+    if not white or not black:
+        raise LinkError("lichess did not say who played that game.")
+    h["Site"] = target["url"]
+    time_control = str(h.get("TimeControl") or "")
+    me = (username or "").strip().lower()
+    return {
+        "id": "lichess:%s" % target["id"],
+        "site": "lichess",
+        "site_game_id": target["id"],
+        "url": target["url"],
+        "white": white,
+        "black": black,
+        "white_elo": _int(h.get("WhiteElo")),
+        "black_elo": _int(h.get("BlackElo")),
+        "result": result,
+        "time_class": _time_class(time_control),
+        "time_control": time_control,
+        "played_at": _played_at(h),
+        "pgn": str(parsed),
+        "eco": str(h.get("ECO") or ""),
+        "opening": str(h.get("Opening") or ""),
+        "user_color": "black" if me and me == black else "white",
+    }
+
+
+def _fetch_lichess(target, username):
+    body = _get(
+        "https://lichess.org/game/export/%s?clocks=false&evals=false&opening=true"
+        % target["id"],
+        accept="application/x-chess-pgn", referer="https://lichess.org/", site="lichess",
+    )
+    if not body.strip():
+        raise LinkError(
+            "Couldn't find that game on lichess. If it just finished, wait a few "
+            "seconds and try again; for an older game, sync your games instead."
+        )
+    return _from_lichess_pgn(target, body, username)
+
+
 def fetch(target, username=""):
     """A normalised game record, ready for store.upsert_games()."""
     if isinstance(target, str):
         target = parse(target)
+    if target.get("site") == "lichess":
+        return _fetch_lichess(target, username)
     game = None
     try:
         game = _callback(target)

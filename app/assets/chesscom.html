@@ -167,6 +167,9 @@
     <p class="note small">If your browser removes <code>javascript:</code> when you paste the
       address into a new bookmark, type <code>java</code> in front of it again, or drag the
       button instead.</p>
+    <p class="muted small" style="margin: 10px 0 0">Play on lichess too? Drag this link to the
+      bookmarks bar instead. The same ChessReview link opens a finished lichess game:</p>
+    <a class="btn alt" id="bookmarkletLichess" href="javascript:(function(){var m=location.pathname.match(/^\/([A-Za-z0-9]{8})(?:\/(?:white|black))?\/?$/);if(!m||['analysis','training','practice','learn','broadcast','swiss','streamer'].indexOf(m[1].toLowerCase())>=0){alert('Open a finished lichess game first.');return}location.href='chessreview://open?url='+encodeURIComponent('https://lichess.org/'+m[1])})()">Open lichess game in ChessReview</a>
   </div>
 
   <div class="card">
@@ -197,6 +200,15 @@
   (function () {
     var pageUrl = location.href;
     var scriptUrl = location.origin + '/chessreview.user.js';
+    // The app opens this page with its launch code. The header proves to the
+    // local server that the request came from this page, not another site.
+    var tokenMatch = location.search.match(/[?&]token=([^&]+)/);
+    var TOKEN = tokenMatch ? decodeURIComponent(tokenMatch[1]) : '';
+    function apiHeaders(extra) {
+      var headers = extra || {};
+      if (TOKEN) headers['X-ChessReview-Token'] = TOKEN;
+      return headers;
+    }
     document.getElementById('pageUrl').textContent = pageUrl;
     document.getElementById('scriptUrl').textContent = scriptUrl;
 
@@ -319,7 +331,7 @@
     }
 
     function load() {
-      fetch('/api/chesscom/status', { cache: 'no-store' })
+      fetch('/api/chesscom/status', { cache: 'no-store', headers: apiHeaders() })
         .then(function (res) {
           if (!res.ok) throw new Error('status ' + res.status);
           return res.json();
@@ -350,7 +362,7 @@
       enable.disabled = true;
       fetch('/api/settings', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ chesscomOpen: true }),
       }).then(function (res) {
         return res.json().then(function (data) {

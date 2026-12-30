@@ -84,6 +84,13 @@ def check_browser_log():
     print("ok  the browser setup URL is recorded when a test asks for it")
 
 
+def check_setup_url_token():
+    assert install.setup_url(9) == "http://127.0.0.1:9/chesscom.html?auto=1"
+    assert install.setup_url(9, "a b") == \
+        "http://127.0.0.1:9/chesscom.html?auto=1&token=a%20b", install.setup_url(9, "a b")
+    print("ok  the setup page URL carries the session code when given")
+
+
 def check_cleanup_guard():
     folder = tempfile.mkdtemp(prefix="cr_clean_")
     home = tempfile.mkdtemp(prefix="cr_home_")
@@ -167,6 +174,7 @@ if __name__ == "__main__":
     check_own_copy()
     check_dev_does_not_move()
     check_browser_log()
+    check_setup_url_token()
     check_cleanup_guard()
     check_cleanup_positive()
     check_registry_seam()

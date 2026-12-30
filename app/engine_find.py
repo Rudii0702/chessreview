@@ -12,10 +12,13 @@ importing chess, the engine client, the coach and the opening book.
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
 
 PAYLOAD_NAME = "stockfish.xz"
 ENGINE_NAME = "stockfish.exe"
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_VALID = {}
 
 
 def payload_path():
@@ -59,10 +62,88 @@ def _candidates(explicit=None):
     return candidates
 
 
+def is_stockfish(path, timeout=8):
+    """True when the file answers UCI and names itself Stockfish.
+
+    The result is cached per path, size and modification time, so a review can
+    check the setting without launching the engine again. A file whose name
+    does not mention Stockfish is rejected before it is started at all.
+    """
+    if not path or not os.path.isfile(path):
+        return False
+    if "stockfish" not in os.path.basename(path).lower():
+        return False
+    try:
+        info = os.stat(path)
+    except OSError:
+        return False
+    key = (os.path.abspath(path), info.st_size, info.st_mtime_ns)
+    if key in _VALID:
+        return _VALID[key]
+    ok = False
+    try:
+        proc = subprocess.run(
+            [path], input="uci\nquit\n", capture_output=True, text=True,
+            timeout=timeout, creationflags=_CREATE_NO_WINDOW,
+        )
+        out = (proc.stdout or "").lower()
+        ok = "uciok" in out and "id name" in out and "stockfish" in out
+    except Exception:  # noqa: BLE001 - not a runnable engine
+        ok = False
+    _VALID[key] = ok
+    return ok
+
+
+def engine_error(path):
+    """Why a custom engine path cannot be used, or "" for a real Stockfish."""
+    text = str(path or "").strip().strip('"')
+    if not text:
+        return ""
+    full = os.path.abspath(os.path.expandvars(text))
+    if not os.path.isfile(full):
+        return "That engine file was not found."
+    if os.name == "nt" and not full.lower().endswith(".exe"):
+        return "Choose a Stockfish .exe file."
+    if "stockfish" not in os.path.basename(full).lower():
+        return "Only a Stockfish engine can be used as the engine."
+    if not is_stockfish(full):
+        return "That file did not answer like Stockfish. Choose a real Stockfish engine."
+    return ""
+
+
+def _bundled_candidates():
+    """Engine files that ship with the app or live in the source checkout."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)
+    out = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        eng_dir = os.path.join(meipass, "engine")
+        out.append(os.path.join(eng_dir, ENGINE_NAME))
+        if os.path.isdir(eng_dir):
+            for name in sorted(os.listdir(eng_dir)):
+                if name.lower().endswith(".exe"):
+                    out.append(os.path.join(eng_dir, name))
+    for folder in (os.path.join(root, "vendor", "stockfish"), os.path.join(here, "engine")):
+        if os.path.isdir(folder):
+            for name in sorted(os.listdir(folder)):
+                if name.lower().endswith(".exe"):
+                    out.append(os.path.join(folder, name))
+    return out
+
+
 def find_engine(explicit=None):
-    """A stockfish binary that exists on this machine, or ""."""
-    for c in _candidates(explicit):
-        if c and os.path.isfile(c):
+    """A stockfish binary that exists on this machine, or "".
+
+    A custom path (the setting or CHESSREVIEW_ENGINE) must prove it is really
+    Stockfish: it is started with UCI commands and its id is checked, once per
+    file. Bundled copies are trusted by their shipped location.
+    """
+    for c in (explicit, os.environ.get("CHESSREVIEW_ENGINE")):
+        if c and os.path.isfile(c) and is_stockfish(c):
+            return c
+    for c in _bundled_candidates():
+        if c and os.path.isfile(c) and "stockfish" in os.path.basename(c).lower():
             return c
     # The unpacked copy only counts when it came from the payload this build
     # ships; a different Stockfish is ignored so a caller can never quietly run
@@ -71,12 +152,27 @@ def find_engine(explicit=None):
     if _stamped(dest, payload_id()):
         return dest
     # Last resort: a stockfish on PATH, for a developer running from source.
-    return shutil.which("stockfish") or ""
+    found = shutil.which("stockfish") or ""
+    return found if found and is_stockfish(found) else ""
+
+
+def _existing(explicit=None):
+    """A path that exists, without starting the engine (fast startup status)."""
+    for c in (explicit, os.environ.get("CHESSREVIEW_ENGINE")):
+        if c and os.path.isfile(c) and "stockfish" in os.path.basename(c).lower():
+            return c
+    for c in _bundled_candidates():
+        if c and os.path.isfile(c):
+            return c
+    dest = data_engine_path()
+    if _stamped(dest, payload_id()):
+        return dest
+    return ""
 
 
 def engine_status(explicit=None):
-    """Path to report in the UI; does not unpack anything."""
-    ready = find_engine(explicit)
+    """Path to report in the UI; does not unpack or start anything."""
+    ready = _existing(explicit)
     if ready:
         return ready
     return data_engine_path() if payload_path() else ""
@@ -136,7 +232,7 @@ def ensure_engine(explicit=None):
     no longer exists (for example one pointing at an old temp folder) falls back
     to the bundled engine rather than failing the review.
     """
-    if explicit and os.path.isfile(explicit):
+    if explicit and os.path.isfile(explicit) and is_stockfish(explicit):
         return explicit
     dest = data_engine_path()
     ident = payload_id()

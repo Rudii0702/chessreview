@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 FOLDER = "ChessReview"
 CLEANUP_FILE = "move-source.txt"
@@ -46,9 +47,12 @@ def is_installed(exe=None):
     return os.path.normcase(here) == os.path.normcase(installed_exe())
 
 
-def setup_url(port):
+def setup_url(port, token=""):
     """The one first-run page, shared by the launch thread and the button."""
-    return "http://127.0.0.1:%d/chesscom.html?auto=1" % int(port)
+    url = "http://127.0.0.1:%d/chesscom.html?auto=1" % int(port)
+    if token:
+        url += "&token=" + urllib.parse.quote(str(token), safe="")
+    return url
 
 
 def _testing():
@@ -112,8 +116,13 @@ def _probe_live():
         port = int(info.get("port") or 0)
         if not 1 <= port <= 65535:
             return False
-        with urllib.request.urlopen(
-                "http://127.0.0.1:%d/api/bootstrap" % port, timeout=1.5) as res:
+        headers = {}
+        token = str(info.get("token") or "")
+        if token:
+            headers["X-ChessReview-Token"] = token
+        req = urllib.request.Request("http://127.0.0.1:%d/api/bootstrap" % port,
+                                     headers=headers)
+        with urllib.request.urlopen(req, timeout=1.5) as res:
             answer = json.loads(res.read() or b"{}")
         # /api/bootstrap has these two keys; a stranger on the port will not.
         return bool(answer.get("version")) and "classOrder" in answer

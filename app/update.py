@@ -5,8 +5,10 @@ app quits: Windows refuses to overwrite a running executable, so the swap is don
 by a tiny detached script once the process is gone. Nothing is asked of the user
 beyond closing the app as they normally would.
 """
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +24,7 @@ UA = "ChessReview-Updater"
 CHECK_INTERVAL = 6 * 3600  # GitHub allows 60 anonymous calls an hour per IP
 
 STATE = {"checked": 0.0, "latest": "", "available": False, "url": "", "size": 0,
-         "notes": "", "downloaded": "", "downloading": False, "error": ""}
+         "digest": "", "notes": "", "downloaded": "", "downloading": False, "error": ""}
 _lock = threading.Lock()
 
 
@@ -80,6 +82,8 @@ def check(force=False):
             "available": newer,
             "url": (asset or {}).get("browser_download_url", ""),
             "size": int((asset or {}).get("size") or 0),
+            # GitHub reports "sha256:<hex>" for every uploaded release asset.
+            "digest": str((asset or {}).get("digest") or ""),
             "notes": (data.get("body") or "")[:600],
             "error": "",
         })
@@ -95,7 +99,35 @@ def _target_path(ver):
     return os.path.join(updates_dir(), "ChessReview-%s.exe" % (ver or "latest"))
 
 
-def download(url=None, size=0):
+def _wanted_sha(digest):
+    """The hex sha256 from a GitHub asset digest, or "" for none.
+
+    A digest that names another algorithm is refused instead of ignored: a
+    checksum we cannot check is no checksum at all.
+    """
+    text = str(digest or "").strip().lower()
+    if not text:
+        return ""
+    if not text.startswith("sha256:"):
+        raise IOError("unsupported update checksum: %s" % text[:24])
+    want = text.split(":", 1)[1]
+    if not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise IOError("the update checksum was not valid")
+    return want
+
+
+def _file_sha(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url=None, size=0, digest=None):
     """Fetch the release exe. Safe to call twice; the second call is a no-op."""
     with _lock:
         if STATE["downloading"]:
@@ -106,14 +138,24 @@ def download(url=None, size=0):
         dest = _target_path(STATE["latest"])
         url = url or STATE["url"]
         expected = size or STATE["size"]
+        expected_digest = STATE["digest"] if digest is None else digest
     part = dest + ".part"
     try:
+        want = _wanted_sha(expected_digest)
+        hasher = hashlib.sha256()
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=60) as res, open(part, "wb") as fh:
-            shutil.copyfileobj(res, fh, 1 << 20)
+            while True:
+                chunk = res.read(1 << 20)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                fh.write(chunk)
         got = os.path.getsize(part)
         if expected and got != expected:
             raise IOError("download incomplete: %d of %d bytes" % (got, expected))
+        if want and hasher.hexdigest() != want:
+            raise IOError("update checksum mismatch; the download was discarded")
         os.replace(part, dest)
         with _lock:
             STATE.update({"downloaded": dest, "downloading": False, "error": ""})
@@ -132,9 +174,30 @@ def start_download():
 
 
 def pending_update():
-    """Path of a fully downloaded update, if one is waiting to be installed."""
+    """Path of a fully downloaded update, if one is waiting to be installed.
+
+    The file is checked again before the swap: it must still have the expected
+    size and, when GitHub gave one, the expected sha256 checksum.
+    """
     path = STATE["downloaded"]
-    return path if path and os.path.exists(path) else ""
+    if not path or not os.path.exists(path):
+        return ""
+    try:
+        if STATE["size"] and os.path.getsize(path) != STATE["size"]:
+            raise IOError("size changed after download")
+        want = _wanted_sha(STATE.get("digest"))
+        if want and _file_sha(path) != want:
+            raise IOError("checksum changed after download")
+    except Exception as exc:  # noqa: BLE001
+        print("[chessreview] update rejected:", exc)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        with _lock:
+            STATE.update({"downloaded": "", "error": str(exc)[:200]})
+        return ""
+    return path
 
 
 def install_script(target, new_file, pid):

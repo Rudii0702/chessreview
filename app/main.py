@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -224,7 +225,7 @@ def _background_setup():
         traceback.print_exc()
 
 
-def _first_run_browser(port, pending=False, reminder=False):
+def _first_run_browser(port, pending=False, reminder=False, token=""):
     """Open the one-time browser setup after a fresh install.
 
     The app can turn the Windows link on and open this page, but a browser will
@@ -258,7 +259,7 @@ def _first_run_browser(port, pending=False, reminder=False):
         claim = "setup.reminder" if reminder else "setup.browser"
         if not store.claim_setting(claim):
             return
-        if install.open_browser(install.setup_url(port)):
+        if install.open_browser(install.setup_url(port, token)):
             if reminder:
                 print("[chessreview] opened the browser setup page again")
             else:
@@ -326,11 +327,14 @@ def main(argv):
 
     httpd = server.serve(port=port)
     port = httpd.server_address[1]
-    url = "http://127.0.0.1:%d/" % port
+    token = server.SESSION["token"]
+    # The session code is in the first URL only; the page stores it as a cookie
+    # and uses it as a header, so a random website cannot call the local API.
+    url = "http://127.0.0.1:%d/?token=%s" % (port, urllib.parse.quote(token, safe=""))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     timing.mark("listening")
-    print("[chessreview] listening on", url)
-    protocol.write_running(port)
+    print("[chessreview] listening on", "http://127.0.0.1:%d/" % port)
+    protocol.write_running(port, token)
 
     # A game opened by a link proves the browser side already works; only a
     # plain launch asks for the one-time setup. Turn the link on here, before
@@ -354,7 +358,7 @@ def main(argv):
     # app is open so they can be reviewed straight away.
     server.start_autosync()
     threading.Thread(target=_first_run_browser,
-                     args=(port, setup_pending, bool(setup_shown)),
+                     args=(port, setup_pending, bool(setup_shown), token),
                      daemon=True).start()
 
     if headless:

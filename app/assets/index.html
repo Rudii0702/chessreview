@@ -17,6 +17,7 @@
     <div class="topbar-right">
       <span class="chip" id="engineChip">engine</span>
       <button class="chip update-chip" id="updateChip" hidden></button>
+      <button class="btn ghost on-dark" id="progressBtn">Progress</button>
       <button class="btn ghost on-dark" id="settingsBtn">Accounts &amp; settings</button>
     </div>
   </header>
@@ -35,8 +36,40 @@
         <button class="tab active" data-site="all">All</button>
         <button class="tab" data-site="chesscom">chess.com</button>
         <button class="tab" data-site="lichess">lichess</button>
+        <button class="tab" data-site="import">Imported</button>
+      </div>
+      <div class="filters" id="gameFilters">
+        <select id="filterResult" title="Result">
+          <option value="">All results</option>
+          <option value="win">Wins</option>
+          <option value="loss">Losses</option>
+          <option value="draw">Draws</option>
+        </select>
+        <select id="filterColor" title="Colour">
+          <option value="">Either colour</option>
+          <option value="white">White</option>
+          <option value="black">Black</option>
+        </select>
+        <select id="filterTime" title="Time control">
+          <option value="">Any time</option>
+          <option value="bullet">Bullet</option>
+          <option value="blitz">Blitz</option>
+          <option value="rapid">Rapid</option>
+          <option value="classical">Classical</option>
+          <option value="daily">Daily</option>
+        </select>
+        <select id="filterReviewed" title="Review status">
+          <option value="">All games</option>
+          <option value="yes">Reviewed</option>
+          <option value="no">Not reviewed</option>
+        </select>
       </div>
       <div class="game-list" id="gameList"></div>
+      <button class="btn ghost small load-more" id="loadMoreBtn" hidden>Load more games</button>
+      <div class="side-actions">
+        <button class="btn ghost small" id="importBtn">Import PGN</button>
+        <button class="btn ghost small" id="puzzlesBtn">Practice mistakes</button>
+      </div>
       <button class="btn sync" id="syncBtn">&#8635; Sync games</button>
     </aside>
 
@@ -74,6 +107,13 @@
         <button class="btn ghost small" id="undoVariationBtn" title="Undo the last variation move">Undo</button>
         <button class="btn ghost small" id="exitVariationBtn" title="Return to the game">Back to game</button>
       </div>
+      <div class="controls variation-bar puzzle-bar" id="puzzleBar" hidden>
+        <span class="variation-tag puzzle-tag">Puzzle</span>
+        <span class="variation-moves" id="puzzleStatus"></span>
+        <button class="btn ghost small" id="puzzleAnswerBtn" title="Show the best move">Show answer</button>
+        <button class="btn ghost small" id="puzzleNextBtn" title="Go to the next puzzle">Next</button>
+        <button class="btn ghost small" id="puzzleExitBtn" title="Leave puzzle mode">Exit</button>
+      </div>
 
       <div class="graph-card">
         <div class="graph-head">
@@ -106,15 +146,21 @@
       <div class="card report-card">
         <div class="card-head">
           <span class="card-title">Game Review</span>
-          <span class="muted small" id="reportSub"></span>
+          <span class="card-head-right">
+            <span class="muted small" id="reportSub"></span>
+            <button class="btn ghost small" id="exportPgnBtn" hidden title="Save an annotated PGN of this review">Export PGN</button>
+          </span>
         </div>
         <div class="accuracy-row" id="accuracyRow">
           <div class="acc empty">Analyze a game to see accuracy</div>
         </div>
         <div class="class-table" id="classTable"></div>
         <div class="review-verdict" id="reviewVerdict" hidden></div>
+        <div class="key-moments" id="keyMoments" hidden></div>
+        <div class="phase-accuracy" id="phaseAccuracy" hidden></div>
         <div class="analyze-bar">
           <button class="btn primary" id="analyzeBtn">Analyze game</button>
+          <button class="btn ghost small cancel-btn" id="cancelAnalyzeBtn" hidden>Cancel</button>
           <label class="depth-label">Depth
             <select id="depthSelect">
               <option value="12">12 (fast)</option>
@@ -186,6 +232,14 @@
           </select>
         </label>
         <label class="field">
+          <span>Review speed</span>
+          <select id="setPerformance">
+            <option value="quiet">Quiet — fewer workers, less fan noise</option>
+            <option value="balanced">Balanced (recommended)</option>
+            <option value="fast">Fast — uses more CPU, finishes sooner</option>
+          </select>
+        </label>
+        <label class="field">
           <span>Theme</span>
           <select id="setTheme">
             <option value="light">Light</option>
@@ -234,7 +288,44 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="importModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <span>Import a game</span>
+        <button class="icon-btn" id="closeImport">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small" style="margin:0">Choose a PGN file, or paste PGN text below. Over-the-board games,
+          tournaments and other sites work too. Standard chess only.</p>
+        <label class="field">
+          <span>PGN file</span>
+          <input type="file" id="importFile" accept=".pgn,application/x-chess-pgn,text/plain">
+        </label>
+        <label class="field">
+          <span>or paste PGN text</span>
+          <textarea id="importText" rows="7" placeholder='[Event "Club game"]&#10;[White "You"]&#10;[Black "Opponent"]&#10;&#10;1. e4 e5 2. Nf3 Nc6 ...'></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="cancelImport">Cancel</button>
+        <button class="btn primary" id="doImport">Import game</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="progressModal" hidden>
+    <div class="modal wide">
+      <div class="modal-head">
+        <span>Your progress</span>
+        <button class="icon-btn" id="closeProgress">&#10005;</button>
+      </div>
+      <div class="modal-body" id="progressBody"></div>
+    </div>
+  </div>
+
 </div>
+<script src="/js/progress.js"></script>
+<script src="/js/reviewtools.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>

@@ -47,6 +47,21 @@ jobs:
           Copy-Item $engine.FullName vendor\stockfish\stockfish.exe
           Get-ChildItem vendor\stockfish | Select-Object Name, Length
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run checks
+        shell: bash
+        run: |
+          python -m py_compile app/*.py
+          python tools/test_install.py
+          python tools/test_setup_page.py
+          python tools/test_open.py
+          python tools/test_protect.py
+          python tools/test_features.py
+          python tools/test_ui.py
+
       - name: Check the tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash

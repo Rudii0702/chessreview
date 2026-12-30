@@ -1,8 +1,11 @@
 """Local HTTP API + static asset server for ChessReview."""
+import hashlib
 import io
 import json
 import os
 import posixpath
+import re
+import secrets
 import threading
 import time
 import traceback
@@ -21,8 +24,8 @@ import store
 import timing
 import update
 import version
-from engine_find import engine_status, ensure_engine, find_engine, payload_path
-from errors import SyncError
+from engine_find import engine_error, engine_status, ensure_engine, find_engine, payload_path
+from errors import Cancelled, SyncError
 
 timing.mark("server imported")
 
@@ -47,6 +50,9 @@ JOBS_LOCK = threading.Lock()
 ACTIVE = {"job": None}
 LAST_PING = {"t": None}
 CANCEL = {"flag": False}
+# A random per-launch code protects the local API from other websites. The app
+# window gets it in its first URL; hand-offs read it from running.json.
+SESSION = {"token": secrets.token_urlsafe(24)}
 
 
 def set_asset_dir(path):
@@ -119,6 +125,9 @@ def _settings():
         "bg": store.get_setting("bg", "default") if store.get_setting(
             "bg", "default") in BACKDROPS else "default",
         "enginePath": store.get_setting("enginePath", "") or "",
+        "performance": (store.get_setting("performance", "")
+                        if store.get_setting("performance", "") in labels.PERFORMANCE_MODES
+                        else labels.default_performance()),
         "chesscomOpen": store.get_setting(protocol.SETTING, "0") == "1",
         "chesscomLink": protocol.status(),
     }
@@ -249,7 +258,7 @@ def start_autosync(first=4.0, interval=AUTOSYNC_INTERVAL):
     return thread
 
 
-def _run_job(job_id, game_id, depth, engine_path):
+def _run_job(job_id, game_id, depth, engine_path, performance):
     import analyze
 
     job = JOBS[job_id]
@@ -263,15 +272,33 @@ def _run_job(job_id, game_id, depth, engine_path):
         engine_path = engine_path or None
         if payload_path() and not find_engine(engine_path):
             job.update(note="Preparing Stockfish \u2014 one-time setup, about 100 MB\u2026")
-        engine_path = ensure_engine(engine_path) or engine_path
+        engine_path = ensure_engine(engine_path) or None
         job.update(note="")
+
+        # A stopped review keeps the positions it finished. Resume only when
+        # the depth and the game's PGN are still the same.
+        pgn_key = hashlib.sha1((game.get("pgn") or "").encode("utf-8")).hexdigest()
+        partial = store.get_partial(game_id, depth, pgn_key)
+        saved = partial["raw"] if partial else None
+
+        def keep_partial(raw):
+            try:
+                store.save_partial(game_id, depth, pgn_key, raw)
+            except Exception:  # noqa: BLE001 - a checkpoint must not hide the stop
+                traceback.print_exc()
+
         report = analyze.review_game(
-            game["pgn"], depth=depth, engine_path=engine_path or None,
+            game["pgn"], depth=depth, engine_path=engine_path,
+            workers=analyze.review_workers(performance),
             progress=lambda done, total: job.update(done=done, total=total),
             cancel=lambda: CANCEL["flag"],
+            saved=saved, on_partial=keep_partial,
         )
         store.save_analysis(game_id, report, depth)
+        store.delete_partial(game_id)
         job.update(status="done", report=report, done=job.get("total", 0))
+    except Cancelled:
+        job.update(status="cancelled")
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         job.update(status="error", error=str(exc) or exc.__class__.__name__)
@@ -312,7 +339,9 @@ def _open_worker(link, sample=False):
     # the game is still being fetched.
     protocol.focus()
     try:
-        game = opener.fetch(link, username=_settings().get("chesscom") or "")
+        target = opener.parse(link)
+        site = target.get("site") or "chesscom"
+        game = opener.fetch(target, username=_settings().get(site) or "")
         store.upsert_games([game])
         # A real game from the browser proves the button or bookmark works, so
         # the setup page does not need its one reminder. The setup page's own
@@ -363,7 +392,8 @@ def _analyse(body):
     settings = _settings()
     thread = threading.Thread(
         target=_run_job,
-        args=(job_id, game_id, depth, settings.get("enginePath")),
+        args=(job_id, game_id, depth, settings.get("enginePath"),
+              settings.get("performance")),
         daemon=True,
     )
     thread.start()
@@ -379,7 +409,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # -- plumbing --------------------------------------------------
-    def _send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store",
+              headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode("utf-8")
         elif isinstance(body, str):
@@ -388,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -397,17 +430,80 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code, payload):
         self._send(code, payload)
 
+    def _drain(self):
+        """Read and drop a refused request body so Windows does not reset it."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if 0 < length <= 10_000_000:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+
     def _body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
             return {}
+        if length <= 0:
+            return {}
+        if length > 10_000_000:
+            raise ValueError("That request was too large.")
         raw = self.rfile.read(length)
         try:
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             return {}
 
-    def _static(self, path):
+    # -- request safety --------------------------------------------
+    def _client_ok(self):
+        addr = self.client_address[0] if self.client_address else ""
+        return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _host_ok(self):
+        """Reject DNS-rebinding Host names; only the loopback address is ours."""
+        port = self.server.server_address[1]
+        host = (self.headers.get("Host") or "").strip().lower()
+        return host in ("127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port)
+
+    def _origin_ok(self):
+        """A browser request must come from this app's own page, not another site."""
+        port = self.server.server_address[1]
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and origin not in ("http://127.0.0.1:%d" % port,
+                                     "http://localhost:%d" % port):
+            return False
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer and not origin:
+            parts = urllib.parse.urlsplit(referer)
+            try:
+                ref_port = parts.port
+            except ValueError:
+                ref_port = None
+            if (parts.scheme != "http" or (parts.hostname or "").lower() not in ("127.0.0.1", "localhost")
+                    or ref_port != port):
+                return False
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if site and site not in ("same-origin", "none"):
+            return False
+        return True
+
+    def _authed(self):
+        """True with this launch's session code, as a header or the page cookie."""
+        token = SESSION["token"]
+        given = self.headers.get("X-ChessReview-Token") or ""
+        if given and secrets.compare_digest(given, token):
+            return True
+        cookie = self.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "cr_session" and secrets.compare_digest(value, token):
+                return True
+        return False
+
+    def _static(self, path, headers=None):
         if path in ("/", ""):
             path = "/index.html"
         rel = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
@@ -432,13 +528,30 @@ class Handler(BaseHTTPRequestHandler):
         with open(full, "rb") as fh:
             data = fh.read()
         self._send(200, data, MIME.get(ext, "application/octet-stream"),
-                   cache="no-cache" if ext in (".html", ".js", ".css") else "max-age=86400")
+                   cache="no-cache" if ext in (".html", ".js", ".css") else "max-age=86400",
+                   headers=headers)
 
     # -- routes ----------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
         try:
+            if not self._client_ok() or not self._host_ok():
+                return self._json(403, {"error": "Forbidden."})
+            if path in ("/", "/index.html", "/chesscom.html"):
+                page = "/index.html" if path in ("/", "") else path
+                given = (query.get("token") or [""])[0]
+                token = SESSION["token"]
+                if given and secrets.compare_digest(given, token):
+                    cookie = "cr_session=%s; Path=/; HttpOnly; SameSite=Strict" % token
+                    return self._static(page, headers={"Set-Cookie": cookie})
+                if self._authed():
+                    return self._static(page)
+                return self._send(403, "Open ChessReview from the app window.",
+                                  "text/plain; charset=utf-8")
+            if path.startswith("/api/"):
+                if not self._authed() or not self._origin_ok():
+                    return self._json(403, {"error": "Unauthorized. Open ChessReview from the app window."})
             if path == "/api/bootstrap":
                 store.init()
                 opened = _open_state()
@@ -446,6 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                     "settings": _settings(),
                     "players": store.get_players(),
                     "games": store.list_games(limit=200),
+                    "gamesTotal": store.count_games(),
                     "engine": _engine_info(),
                     "pieceSets": sorted(piece_sets()),
                     "classOrder": labels.CLASS_ORDER,
@@ -456,6 +570,51 @@ class Handler(BaseHTTPRequestHandler):
                     "openGame": opened["id"],
                     "openError": opened["error"],
                 })
+            if path == "/api/games":
+                def one(name):
+                    return (query.get(name) or [""])[0]
+                try:
+                    limit = max(1, min(500, int(one("limit") or 100)))
+                    offset = max(0, int(one("offset") or 0))
+                except ValueError:
+                    return self._json(400, {"error": "Bad page."})
+                filters = {
+                    "site": one("site") or None,
+                    "query": one("q").strip() or None,
+                    "result": one("result") or None,
+                    "color": one("color") or None,
+                    "time_class": one("time") or None,
+                    "reviewed": one("reviewed") or None,
+                }
+                games = store.list_games(limit=limit, offset=offset, **filters)
+                total = store.count_games(**filters)
+                return self._json(200, {"games": games, "total": total,
+                                        "hasMore": offset + len(games) < total})
+            if path == "/api/stats":
+                import stats
+
+                return self._json(200, stats.build_progress(store.list_review_rows()))
+            if path == "/api/puzzles":
+                import stats
+
+                return self._json(200, {"puzzles": stats.build_puzzles(store.list_review_rows())})
+            if path == "/api/export":
+                game = store.get_game(query.get("id", [""])[0])
+                if not game:
+                    return self._json(404, {"error": "Game not found."})
+                if not game.get("analysis"):
+                    return self._json(400, {"error": "Analyze the game first, then export it."})
+                import pgnio
+
+                try:
+                    text = pgnio.annotate_pgn(game, game.get("analysis"), version.__version__)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                stem = "%s vs %s" % (game.get("white") or "White", game.get("black") or "Black")
+                stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_-")[:80] or "game"
+                return self._send(
+                    200, text, "application/x-chess-pgn; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="%s.pgn"' % stem})
             if path == "/api/chesscom/status":
                 return self._json(200, dict(
                     protocol.status(), version=version.__version__))
@@ -534,8 +693,18 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         try:
+            if not self._client_ok() or not self._host_ok():
+                self._drain()
+                return self._json(403, {"error": "Forbidden."})
+            if not self._authed() or not self._origin_ok():
+                self._drain()
+                return self._json(403, {"error": "Unauthorized. Open ChessReview from the app window."})
             body = self._body()
             if path == "/api/settings":
+                if "enginePath" in body:
+                    problem = engine_error(body.get("enginePath"))
+                    if problem:
+                        return self._json(400, {"error": problem})
                 for key in ("chesscom", "lichess"):
                     if key in body:
                         value = (body.get(key) or "").strip()
@@ -556,6 +725,8 @@ class Handler(BaseHTTPRequestHandler):
                     store.set_setting("bg", body["bg"])
                 if "enginePath" in body:
                     store.set_setting("enginePath", (body.get("enginePath") or "").strip())
+                if "performance" in body and body.get("performance") in labels.PERFORMANCE_MODES:
+                    store.set_setting("performance", body["performance"])
                 if "chesscomOpen" in body:
                     store.set_setting(protocol.SETTING,
                                       "1" if body.get("chesscomOpen") else "0")
@@ -568,6 +739,19 @@ class Handler(BaseHTTPRequestHandler):
                 # link just moved to rather than the pre-registration state.
                 result["settings"] = _settings()
                 return self._json(200, result)
+            if path == "/api/import":
+                text = body.get("pgn")
+                if not isinstance(text, str) or not text.strip():
+                    return self._json(400, {"error": "Paste PGN text or choose a PGN file first."})
+                import pgnio
+
+                cfg = _settings()
+                names = [cfg.get("chesscom") or "", cfg.get("lichess") or ""]
+                records = pgnio.parse_pgn_text(text, usernames=names,
+                                               max_games=pgnio.MAX_IMPORT_GAMES)
+                added = store.upsert_games(records)
+                return self._json(200, {"added": added, "imported": len(records),
+                                        "id": records[0]["id"]})
             if path == "/api/open":
                 link = (body.get("url") or "").strip()
                 if not link:
@@ -583,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The app window is not a browser, so the one-time userscript
                 # setup opens where the extension actually lives. A game link
                 # proves this part is already done; open the short auto page.
-                url = install.setup_url(self.server.server_address[1])
+                url = install.setup_url(self.server.server_address[1], SESSION["token"])
                 opened = install.open_browser(url)
                 if opened:
                     # Mark the page as shown, and tell the first-launch thread
@@ -607,8 +791,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "Wait for the game review to finish before trying other moves."})
                 settings = _settings()
                 engine_path = settings.get("enginePath") or None
-                if payload_path() and not find_engine(engine_path):
-                    engine_path = ensure_engine(engine_path) or engine_path
+                engine_path = ensure_engine(engine_path) or None
                 depth = body.get("depth") or settings["depth"]
                 try:
                     depth = int(depth)
@@ -656,14 +839,16 @@ class Handler(BaseHTTPRequestHandler):
                 LAST_PING["t"] = 0
                 return self._json(200, {"ok": True})
             return self._json(404, {"error": "Unknown endpoint."})
-        except SyncError as exc:
+        except (SyncError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             return self._json(500, {"error": str(exc)})
 
 
-def serve(host="127.0.0.1", port=0):
+def serve(host="127.0.0.1", port=0, token=None):
+    if token:
+        SESSION["token"] = str(token)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     return httpd
