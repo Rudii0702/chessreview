@@ -40,7 +40,15 @@ from labels import ANALYZER_VERSION, CLASS_LABEL, CLASS_ORDER, MAX_DEPTH
 # terminal (a new Windows Terminal tab on Windows 11) — ten per review.
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
-DEEP_DEPTH = 24  # from here the pool widens and the verify pass stops paying off
+# Each worker is one single-threaded Stockfish. On the test laptop (i7-13650HX,
+# 14 cores / 20 threads), a 136-ply depth-18 game took 5.8s with 8 workers and
+# 5.6s with 10; at depth 24, 8 and 10 both took 5.2s and 18 took 5.4s with
+# slower startup. More workers mostly add CPU heat and fan noise, so cap at 8.
+REVIEW_WORKERS = 8
+# 32 MB per worker matched 64/128 MB at these depths while lowering memory use
+# and the work done when each engine starts.
+REVIEW_HASH_MB = 32
+
 # Pure depth stops being usable past 26 (a 57-move game took 84s at 26 and would
 # take minutes at 28+), so the top level asks for depth 30 and stops each
 # position after this many nodes. This engine does about 1.1 million nodes per
@@ -367,7 +375,7 @@ class EnginePool:
 
     def __init__(self, path, workers=None, hash_mb=64):
         cpus = os.cpu_count() or 4
-        count = int(workers or max(2, min(10, cpus - 2)))
+        count = int(workers or max(2, min(REVIEW_WORKERS, cpus - 2)))
         self.engines = []
         errors = []
         lock = threading.Lock()
@@ -383,8 +391,8 @@ class EnginePool:
                 self.engines.append(engine)
 
         # Start all engines together: Stockfish takes about a second to load
-        # its network, and doing ten or eighteen in a row made every review
-        # wait ten to twenty seconds before the first position even began.
+        # its network, and doing them one after another made every review wait
+        # ten seconds or more before the first position even began.
         starters = [threading.Thread(target=start, daemon=True) for _ in range(count)]
         for thread in starters:
             thread.start()
@@ -695,13 +703,10 @@ def review_game(pgn_text, depth=18, engine_path=None, workers=None, progress=Non
     verify_depth = min(depth + 2, 22)
     verify_cap = 8
 
-    # A pool of single-threaded engines: one position per engine, in parallel.
-    # Deep searches are slow per position, so widen the pool to every free core
-    # and give each engine a bigger hash to avoid re-searching.
-    if workers is None and depth >= DEEP_DEPTH:
-        workers = max(2, min(os.cpu_count() or 4, 18) - 2)
-    pool = EnginePool(path, workers=workers,
-                      hash_mb=128 if depth >= DEEP_DEPTH else 64)
+    # A small pool of single-threaded engines: one position per engine, in
+    # parallel. More workers did not finish sooner on the test laptop and only
+    # added CPU load and fan noise (see REVIEW_WORKERS above).
+    pool = EnginePool(path, workers=workers, hash_mb=REVIEW_HASH_MB)
     engine_name = pool.name
     try:
         # Pass 1: every position, single best line.
