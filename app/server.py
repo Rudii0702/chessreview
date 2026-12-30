@@ -6,11 +6,14 @@ import os
 import posixpath
 import re
 import secrets
+import sqlite3
+import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Only modules that are cheap to import live up here: everything the server
@@ -62,7 +65,8 @@ def set_asset_dir(path):
 
 # ---------------------------------------------------------------- helpers
 
-BOARD_THEMES = {"green", "blue", "walnut", "purple", "ice"}
+BOARD_THEMES = {"green", "blue", "walnut", "purple", "ice", "contrast"}
+CLOCK_RE = re.compile(r"\[%clk\s+([0-9]+(?::[0-9]+){1,2}(?:\.[0-9]+)?)\]")
 CLASSIC_SET = "classic"
 DEFAULT_PIECE_SET = "chessnut"
 _SET_CACHE = {"root": None, "sets": None}
@@ -133,8 +137,22 @@ def _settings():
     }
 
 
+def _clock_seconds(comment):
+    """Seconds left from a PGN clock comment like [%clk 0:04:58.5], or None."""
+    match = CLOCK_RE.search(comment or "")
+    if not match:
+        return None
+    try:
+        total = 0.0
+        for part in match.group(1).split(":"):
+            total = total * 60 + float(part)
+        return round(total, 1)
+    except ValueError:
+        return None
+
+
 def _game_moves(pgn_text):
-    """SAN/UCI/FEN for every ply, so the board works before analysis."""
+    """SAN/UCI/FEN and clock left for every ply, so the board works before analysis."""
     import chess.pgn
 
     game = chess.pgn.read_game(io.StringIO(pgn_text or ""))
@@ -143,13 +161,17 @@ def _game_moves(pgn_text):
     board = game.board()
     start = board.fen()
     moves = []
-    for move in game.mainline_moves():
+    node = game
+    while node.variations:
+        node = node.variations[0]
+        move = node.move
         try:
             san = board.san(move)
         except ValueError:
             break
         board.push(move)
-        moves.append({"san": san, "uci": move.uci(), "fen": board.fen()})
+        moves.append({"san": san, "uci": move.uci(), "fen": board.fen(),
+                      "clock": _clock_seconds(node.comment)})
     return {"startFen": start, "moves": moves}
 
 
@@ -373,10 +395,151 @@ def start_open(link):
     return True, ""
 
 
-def _analyse(body):
+# A queue of games to review one after another in the background. It reuses
+# the normal job machinery, so cancel/resume and saved partials keep working.
+QUEUE_LOCK = threading.RLock()
+QUEUE = {"running": False, "paused": False, "stop": False, "ids": [], "depth": DEFAULT_DEPTH,
+         "total": 0, "done": 0, "current": "", "last": "", "lastStatus": "",
+         "error": "", "seq": 0, "mode": "unreviewed"}
+
+
+def _queue_state():
+    with QUEUE_LOCK:
+        state = {key: QUEUE[key] for key in ("running", "paused", "total", "done", "current",
+                                             "last", "lastStatus", "error", "seq", "mode")}
+        state["paused"] = bool(QUEUE["paused"] and (QUEUE["ids"] or QUEUE["running"]))
+        state["remaining"] = len(QUEUE["ids"]) + (1 if QUEUE["running"] and QUEUE["current"] else 0)
+    try:
+        state["unreviewed"] = store.count_games(reviewed="no")
+        state["old"] = store.count_games(reviewed="old")
+    except Exception:  # noqa: BLE001 - counts are only labels
+        state["unreviewed"] = 0
+        state["old"] = 0
+    return state
+
+
+def _queue_worker(depth):
+    while True:
+        with QUEUE_LOCK:
+            if QUEUE["stop"] or QUEUE["paused"] or not QUEUE["ids"]:
+                QUEUE["running"] = False
+                QUEUE["current"] = ""
+                if QUEUE["stop"]:
+                    QUEUE["ids"] = []
+                return
+            game_id = QUEUE["ids"].pop(0)
+            QUEUE["current"] = game_id
+        # A manual review may still be winding down; wait for it first.
+        for _ in range(240):
+            with JOBS_LOCK:
+                active = ACTIVE["job"]
+                busy = bool(active and (JOBS.get(active) or {}).get("status") == "running")
+            if not busy:
+                break
+            time.sleep(0.25)
+        try:
+            job_id = _analyse({"id": game_id, "depth": depth}, from_queue=True)["job"]
+        except Exception as exc:  # noqa: BLE001 - keep the queue alive
+            with QUEUE_LOCK:
+                QUEUE.update({"done": QUEUE["done"] + 1, "last": game_id,
+                              "lastStatus": "error", "error": str(exc)[:200],
+                              "seq": QUEUE["seq"] + 1})
+            continue
+        status, error = "error", ""
+        while True:
+            time.sleep(0.25)
+            job = JOBS.get(job_id) or {}
+            if job.get("status") != "running":
+                status = job.get("status") or "error"
+                error = str(job.get("error") or "")
+                break
+        with QUEUE_LOCK:
+            QUEUE.update({"done": QUEUE["done"] + 1, "last": game_id,
+                          "lastStatus": status, "seq": QUEUE["seq"] + 1})
+            if status == "error":
+                QUEUE["error"] = error[:200] or "Review failed."
+            if status == "cancelled":
+                QUEUE.update({"paused": True, "running": False, "current": ""})
+                return
+            if not QUEUE["ids"]:
+                QUEUE.update({"running": False, "current": ""})
+                return
+
+
+def _queue_start(mode="unreviewed", depth=None):
+    with JOBS_LOCK:
+        active = ACTIVE["job"]
+        if active and (JOBS.get(active) or {}).get("status") == "running":
+            raise RuntimeError("A review is already running. Wait for it to finish or cancel it first.")
+    mode = "old" if mode == "old" else "unreviewed"
+    settings = _settings()
+    try:
+        depth = int(depth or settings["depth"])
+    except (TypeError, ValueError):
+        depth = int(settings["depth"])
+    depth = max(6, min(labels.MAX_DEPTH, depth))
+    with QUEUE_LOCK:
+        if QUEUE["running"]:
+            raise RuntimeError("The review queue is already running.")
+        if QUEUE["paused"] and QUEUE["ids"]:
+            QUEUE.update({"paused": False, "stop": False, "error": "", "running": True,
+                          "depth": depth})
+        else:
+            rows = store.list_games(reviewed=("old" if mode == "old" else "no"), limit=1000)
+            game_ids = [row["id"] for row in rows]
+            QUEUE.update({"paused": False, "stop": False, "ids": game_ids,
+                          "total": len(game_ids), "done": 0, "current": "", "last": "",
+                          "lastStatus": "", "error": "", "mode": mode, "depth": depth})
+            if not game_ids:
+                QUEUE["running"] = False
+                return {"started": False, **_queue_state()}
+            QUEUE.update({"running": True, "seq": QUEUE["seq"] + 1})
+    threading.Thread(target=_queue_worker, args=(depth,), daemon=True).start()
+    return {"started": True, **_queue_state()}
+
+
+def _queue_pause(paused):
+    paused = bool(paused)
+    start_worker, depth = False, QUEUE["depth"]
+    with QUEUE_LOCK:
+        if not QUEUE["running"] and not QUEUE["ids"]:
+            return _queue_state()
+        if paused:
+            QUEUE["paused"] = True
+        else:
+            QUEUE["paused"] = False
+            QUEUE["stop"] = False
+            if not QUEUE["running"] and QUEUE["ids"]:
+                QUEUE["running"] = True
+                start_worker = True
+                depth = QUEUE["depth"]
+    if start_worker:
+        threading.Thread(target=_queue_worker, args=(depth,), daemon=True).start()
+    return _queue_state()
+
+
+def _queue_stop():
+    with QUEUE_LOCK:
+        QUEUE.update({"stop": True, "paused": False, "ids": [], "running": False, "current": ""})
+    CANCEL["flag"] = True
+    with JOBS_LOCK:
+        active = ACTIVE["job"]
+        busy = bool(active and (JOBS.get(active) or {}).get("status") == "running")
+    if not busy:
+        CANCEL["flag"] = False
+        with QUEUE_LOCK:
+            QUEUE["stop"] = False
+    return _queue_state()
+
+
+def _analyse(body, from_queue=False):
     game_id = body.get("id")
     if not game_id:
         raise ValueError("missing id")
+    with QUEUE_LOCK:
+        queue_running = QUEUE["running"] and not from_queue
+    if queue_running:
+        raise RuntimeError("The review queue is running. Pause or stop it first.")
     with JOBS_LOCK:
         if ACTIVE["job"]:
             other = JOBS.get(ACTIVE["job"], {})
@@ -449,13 +612,24 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         if length <= 0:
             return {}
-        if length > 10_000_000:
+        if length > 45_000_000:
             raise ValueError("That request was too large.")
         raw = self.rfile.read(length)
         try:
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             return {}
+
+    def _raw_body(self, limit):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Bad request size.")
+        if length <= 0:
+            raise ValueError("That backup file was empty.")
+        if length > limit:
+            raise ValueError("That backup file is too large.")
+        return self.rfile.read(length)
 
     # -- request safety --------------------------------------------
     def _client_ok(self):
@@ -531,6 +705,75 @@ class Handler(BaseHTTPRequestHandler):
                    cache="no-cache" if ext in (".html", ".js", ".css") else "max-age=86400",
                    headers=headers)
 
+    # -- backup / restore -----------------------------------------
+    def _backup(self):
+        fd, tmp = tempfile.mkstemp(suffix=".db", prefix="cr_backup_")
+        os.close(fd)
+        try:
+            store.backup_to(tmp)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.write(tmp, "chessreview.db")
+                zf.writestr("meta.json", json.dumps({
+                    "version": version.__version__, "created_at": int(time.time())}))
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        stem = time.strftime("ChessReview-backup-%Y%m%d")
+        return self._send(200, buf.getvalue(), "application/zip",
+                          headers={"Content-Disposition": 'attachment; filename="%s.zip"' % stem})
+
+    def _restore(self):
+        with JOBS_LOCK:
+            active = ACTIVE["job"]
+            busy = bool(active and (JOBS.get(active) or {}).get("status") == "running")
+        with QUEUE_LOCK:
+            queue_busy = QUEUE["running"]
+        if busy or queue_busy:
+            self._drain()
+            return self._json(400, {"error": "Wait for the running review to finish before restoring."})
+        try:
+            raw = self._raw_body(250_000_000)
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                try:
+                    info = zf.getinfo("chessreview.db")
+                except KeyError:
+                    return self._json(400, {"error": "That zip does not contain a ChessReview backup."})
+                if info.file_size > 250_000_000:
+                    return self._json(400, {"error": "That backup is too large."})
+                data = zf.read(info)
+        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+            return self._json(400, {"error": str(exc) or "That backup could not be read."})
+        fd, tmp = tempfile.mkstemp(suffix=".db", prefix="cr_restore_")
+        os.close(fd)
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            conn = sqlite3.connect(tmp)
+            try:
+                ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+            finally:
+                conn.close()
+            if ok != "ok" or not {"games", "analyses"} <= tables:
+                return self._json(400, {"error": "That file is not a valid ChessReview backup."})
+            try:
+                store.backup_to(store.db_path() + ".before-restore")
+            except Exception:  # noqa: BLE001 - the safety copy is best effort
+                pass
+            store.restore_from(tmp)
+            return self._json(200, {"ok": True, "games": store.count_games()})
+        except sqlite3.DatabaseError:
+            return self._json(400, {"error": "That file is not a valid ChessReview backup."})
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     # -- routes ----------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
@@ -569,6 +812,7 @@ class Handler(BaseHTTPRequestHandler):
                     "openSeq": opened["seq"],
                     "openGame": opened["id"],
                     "openError": opened["error"],
+                    "queue": _queue_state(),
                 })
             if path == "/api/games":
                 def one(name):
@@ -593,11 +837,36 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/stats":
                 import stats
 
-                return self._json(200, stats.build_progress(store.list_review_rows()))
+                try:
+                    last_n = int(query.get("games", ["0"])[0] or 0)
+                except ValueError:
+                    last_n = 0
+                if last_n not in (0, 10, 30, 100):
+                    last_n = 0
+                site = (query.get("site", ["all"])[0] or "all").strip()
+                if site not in ("all", "chesscom", "lichess", "import"):
+                    site = "all"
+                return self._json(200, stats.build_progress_from_entries(
+                    store.list_progress_entries(), last_n=last_n, site=site))
             if path == "/api/puzzles":
                 import stats
 
-                return self._json(200, {"puzzles": stats.build_puzzles(store.list_review_rows())})
+                items = store.list_puzzle_items()
+                results = store.get_puzzle_results()
+                puzzles = stats.build_puzzles_from_items(items, results=results)
+                return self._json(200, {
+                    "puzzles": puzzles,
+                    "due": sum(1 for p in puzzles if p.get("due")),
+                    "practised": sum(1 for p in puzzles if p.get("practised")),
+                })
+            if path == "/api/practice/openings":
+                import stats
+
+                return self._json(200, stats.build_opening_drills(store.list_review_rows()))
+            if path == "/api/backup":
+                return self._backup()
+            if path == "/api/queue/status":
+                return self._json(200, _queue_state())
             if path == "/api/export":
                 game = store.get_game(query.get("id", [""])[0])
                 if not game:
@@ -699,6 +968,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed() or not self._origin_ok():
                 self._drain()
                 return self._json(403, {"error": "Unauthorized. Open ChessReview from the app window."})
+            if path == "/api/restore":
+                return self._restore()
             body = self._body()
             if path == "/api/settings":
                 if "enginePath" in body:
@@ -816,6 +1087,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             if path == "/api/analyze":
                 return self._json(200, _analyse(body))
+            if path == "/api/queue/start":
+                return self._json(200, _queue_start(body.get("mode"), body.get("depth")))
+            if path == "/api/queue/pause":
+                return self._json(200, _queue_pause(body.get("paused")))
+            if path == "/api/queue/stop":
+                return self._json(200, _queue_stop())
+            if path == "/api/puzzles/result":
+                puzzle_id = str(body.get("id") or "").strip()
+                if not puzzle_id:
+                    raise ValueError("Missing puzzle.")
+                store.save_puzzle_result(puzzle_id, bool(body.get("solved")))
+                return self._json(200, {"ok": True})
+            if path == "/api/cleanup":
+                with JOBS_LOCK:
+                    active = ACTIVE["job"]
+                    busy = bool(active and (JOBS.get(active) or {}).get("status") == "running")
+                if busy:
+                    raise RuntimeError("Wait for the running review to finish first.")
+                return self._json(200, {"ok": True, "removed": store.cleanup_orphans()})
             if path == "/api/update/download":
                 update.start_download()
                 return self._json(200, dict(update.STATE))
@@ -828,18 +1118,20 @@ class Handler(BaseHTTPRequestHandler):
                 if LAST_PING["t"] is None:
                     print("[chessreview] UI connected")
                 LAST_PING["t"] = time.time()
+                update.mark_healthy()
                 timing.mark("ui ping")
                 opened = _open_state()
                 return self._json(200, {"ok": True, "syncSeq": AUTOSYNC["seq"],
                                        "newGames": AUTOSYNC["added"],
                                        "openSeq": opened["seq"],
                                        "openGame": opened["id"],
-                                       "openError": opened["error"]})
+                                       "openError": opened["error"],
+                                       "queue": _queue_state()})
             if path == "/api/quit":
                 LAST_PING["t"] = 0
                 return self._json(200, {"ok": True})
             return self._json(404, {"error": "Unknown endpoint."})
-        except (SyncError, ValueError) as exc:
+        except (SyncError, ValueError, RuntimeError) as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
@@ -865,6 +1157,8 @@ def stop_jobs(timeout=10.0):
     Exiting while a job is mid-search leaves its Stockfish children orphaned on
     Windows, so the job has to unwind (closing its pool) before we shut down.
     """
+    with QUEUE_LOCK:
+        QUEUE.update({"stop": True, "paused": False, "ids": [], "running": False, "current": ""})
     CANCEL["flag"] = True
     deadline = time.time() + timeout
     while time.time() < deadline:

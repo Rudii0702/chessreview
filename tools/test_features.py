@@ -5,6 +5,7 @@ Run from the project root:
     py tools/test_features.py
 """
 import io
+import json
 import os
 import shutil
 import sys
@@ -21,8 +22,10 @@ import chess.pgn  # noqa: E402
 import analyze  # noqa: E402
 import labels  # noqa: E402
 import pgnio  # noqa: E402
+import server  # noqa: E402
 import stats  # noqa: E402
 import store  # noqa: E402
+import sync  # noqa: E402
 from errors import Cancelled  # noqa: E402
 from labels import ANALYZER_VERSION  # noqa: E402
 
@@ -353,12 +356,223 @@ def check_resume_and_partials():
     print("ok  a cancelled review keeps its finished positions and resumes from them")
 
 
+def _game_record(gid, opening, pgn, played_at, result="1-0", user_color="white"):
+    return {
+        "id": gid, "site": "import", "site_game_id": gid.split(":")[-1], "url": "",
+        "white": "Alice", "black": "Bob", "white_elo": 1500, "black_elo": 1400,
+        "result": result, "time_class": "blitz", "time_control": "300+0",
+        "played_at": played_at, "pgn": pgn, "eco": "", "opening": opening,
+        "user_color": user_color,
+    }
+
+
+def _pgn_from_san(moves_san):
+    game = chess.pgn.Game()
+    game.headers.update({"Event": "Test", "Site": "Local", "Date": "2026.01.02",
+                         "White": "Alice", "Black": "Bob", "Result": "1-0"})
+    node = game
+    board = chess.Board()
+    for san in moves_san.split():
+        move = board.parse_san(san)
+        board.push(move)
+        node = node.add_variation(move)
+    return str(game)
+
+
+def check_cache_old_reviews_and_filters():
+    # One import can now hold many more than 50 games and a large file.
+    assert pgnio.MAX_IMPORT_GAMES >= 1000, pgnio.MAX_IMPORT_GAMES
+    assert pgnio.MAX_PGN_CHARS >= 40_000_000, pgnio.MAX_PGN_CHARS
+    one = "[Event \"Bulk\"]\n[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n"
+    bulk = "".join(one.replace("[Event \"Bulk\"]", "[Event \"Bulk %d\"]" % i) for i in range(60))
+    many = pgnio.parse_pgn_text(bulk, usernames=["a"], max_games=1000)
+    assert len(many) == 60, len(many)
+
+    # PGN clock comments become seconds left on each move.
+    assert server._clock_seconds("blah [%clk 0:04:58.5]") == 298.5
+    assert server._clock_seconds("no clock here") is None
+    clocks_pgn = ("[Event \"Clocks\"]\n[White \"A\"]\n[Black \"B\"]\n[Result \"*\"]\n\n"
+                  "1. e4 {[%clk 0:04:55]} e5 {[%clk 1:00:00]} 2. Nf3 {[%clk 0:04:40]} Nc6 *\n")
+    parsed = server._game_moves(clocks_pgn)
+    assert [m.get("clock") for m in parsed["moves"]] == [295.0, 3600.0, 280.0, None], parsed["moves"]
+
+    # Lichess sync asks for clocks so the time check has data.
+    original_get = sync._get
+    seen = []
+
+    def fake_get(url, accept=None):
+        seen.append(url)
+        if "/api/user/" in url:
+            return json.dumps({"username": "tester"}).encode("utf-8")
+        body = ("[Event \"L\"]\n[Site \"https://lichess.org/AbCd1234\"]\n[White \"Tester\"]\n"
+                "[Black \"Other\"]\n[Result \"1-0\"]\n[TimeControl \"300+0\"]\n"
+                "[UTCDate \"2026.01.02\"]\n[UTCTime \"10:00:00\"]\n\n1. e4 e5 1-0\n")
+        return body.encode("utf-8")
+
+    sync._get = fake_get
+    try:
+        fetched = sync.fetch_lichess("tester", max_games=5)
+    finally:
+        sync._get = original_get
+    assert fetched and fetched[0]["id"] == "lichess:AbCd1234", fetched
+    assert any("clocks=true" in url for url in seen), seen
+
+    # Old-analyzer reviews stay visible, are marked old and can be refreshed.
+    old_id = "import:old1"
+    old_pgn = ("[Event \"Old\"]\n[White \"Alice\"]\n[Black \"Bob\"]\n[Result \"1-0\"]\n\n"
+               "1. e4 e5 2. Qh5 Nc6 1-0\n")
+    assert store.upsert_games([_game_record(old_id, "Italian Game", old_pgn, 50)]) == 1
+    old_payload = {
+        "version": ANALYZER_VERSION - 1,
+        "accuracy": {"white": 64.0, "black": 70.0},
+        "acpl": {"white": 40, "black": 35},
+        "counts": {"white": {"blunder": 1}, "black": {}},
+        "moves": [], "opening": {"name": "Italian Game"},
+    }
+    store.save_analysis(old_id, old_payload, 12)
+    old_rows = store.list_games(reviewed="old", limit=50)
+    assert [r["id"] for r in old_rows] == [old_id], old_rows
+    assert old_rows[0]["old"] == 1 and old_rows[0]["analyzed"] == 1
+    yes = store.list_games(reviewed="yes", limit=50)
+    assert old_id in [r["id"] for r in yes], yes
+    assert next(r for r in yes if r["id"] == old_id)["old"] == 1
+    assert all(r["old"] == 0 for r in yes if r["id"] != old_id)
+    loaded = store.get_game(old_id)
+    assert loaded.get("analysisOld") is True and loaded["analysis"]["accuracy"]["white"] == 64.0
+    assert any(r["id"] == old_id for r in store.list_review_rows())
+    assert store.count_games(reviewed="old") >= 1
+
+    # Refreshing replaces the old review with a current one and a cached puzzle.
+    new_payload = {
+        "version": ANALYZER_VERSION,
+        "accuracy": {"white": 72.0, "black": 70.0},
+        "acpl": {"white": 30, "black": 35},
+        "counts": {"white": {"blunder": 1, "good": 9}, "black": {"good": 8}},
+        "opening": {"name": "Italian Game"},
+        "moves": [{"ply": 3, "num": 2, "color": "white", "san": "Qh5", "uci": "d1h5",
+                   "class": "blunder", "bestUci": "g1f3", "bestSan": "Nf3",
+                   "cpLoss": 350, "delta": 0.3,
+                   "fenBefore": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+                   "coach": {"text": "Qh5 loses time.", "notes": {}}, "pvSan": ["Nf3"]}],
+    }
+    store.save_analysis(old_id, new_payload, 14)
+    assert not store.get_game(old_id).get("analysisOld")
+    assert store.list_games(reviewed="old", limit=50) == []
+    assert any(e["id"] == old_id and e["accuracy"] == 72.0 for e in store.list_progress_entries())
+    assert any(p["id"] == old_id + ":3" for p in store.list_puzzle_items())
+
+    # Deleting the cache version and rows makes the next call rebuild them.
+    conn = store.connect()
+    conn.execute("DELETE FROM settings WHERE k='review.cache_v'")
+    conn.execute("DELETE FROM review_progress")
+    conn.execute("DELETE FROM review_puzzles")
+    conn.commit()
+    conn.close()
+    entries = store.list_progress_entries()
+    assert any(e["id"] == old_id and e["accuracy"] == 72.0 for e in entries), entries
+    puzzles = store.list_puzzle_items()
+    assert any(p["id"] == old_id + ":3" and p["bestSan"] == "Nf3" for p in puzzles), puzzles
+
+    # Progress filters, older note and recent-form comparison.
+    sample = []
+    for i in range(25):
+        opening = ("Sicilian Defense: Najdorf" if i % 2
+                   else "French Defense: Advance")
+        sample.append({
+            "id": "e%d" % i,
+            "version": ANALYZER_VERSION if i >= 5 else ANALYZER_VERSION - 1,
+            "played_at": 1000 + i, "white": "Me", "black": "Opp%d" % i,
+            "color": "white", "opponent": "Opp%d" % i,
+            "result": "win" if i % 2 == 0 else "loss",
+            "accuracy": 60.0 + i, "acpl": 40, "moves": 20, "blunders": i % 3,
+            "severe": i % 3, "blunder_rate": 5.0, "opening": opening,
+            "opening_short": opening.split(":")[0].strip(),
+            "time_class": "blitz", "site": "lichess" if i % 2 else "import",
+        })
+    prog = stats.build_progress_from_entries(sample)
+    assert prog["summary"]["matching"] == 25 and prog["summary"]["older"] == 5
+    assert prog["compare"]["last"]["games"] == 10 and prog["compare"]["prev"]["games"] == 10
+    assert prog["compare"]["last"]["accuracy"] > prog["compare"]["prev"]["accuracy"]
+    opening = next(o for o in prog["openings"] if o["name"] == "Sicilian Defense")
+    assert len(opening["games_list"]) == opening["games"]
+    assert set(opening["games_list"][0]) >= {"id", "opponent", "result", "accuracy"}
+    filtered = stats.build_progress_from_entries(sample, last_n=10, site="lichess")
+    assert filtered["filters"] == {"last": 10, "site": "lichess"}
+    assert filtered["summary"]["matching"] == 12 and filtered["summary"]["reviews"] == 10
+    assert all(g["site"] == "lichess" for g in filtered["games"])
+    none = stats.build_progress_from_entries(sample, site="chesscom")
+    assert none["summary"]["matching"] == 0 and none["games"] == []
+
+    # Spaced puzzle order and stored results.
+    now = 1_700_000_000
+    items = [
+        {"id": "p1", "class": "blunder", "cpLoss": 500, "delta": 0.5, "played_at": 10},
+        {"id": "p2", "class": "mistake", "cpLoss": 150, "delta": 0.15, "played_at": 30},
+        {"id": "p3", "class": "miss", "cpLoss": 300, "delta": 0.3, "played_at": 20},
+        {"id": "p4", "class": "blunder", "cpLoss": 400, "delta": 0.4, "played_at": 5},
+        {"id": "p5", "class": "mistake", "cpLoss": 100, "delta": 0.1, "played_at": 1},
+    ]
+    results = {
+        "p1": {"solved": 0, "due_at": now - 10},
+        "p2": {"solved": 1, "due_at": now - 10},
+        "p4": {"solved": 0, "due_at": now + 86400},
+        "p5": {"solved": 1, "due_at": now + 604800},
+    }
+    ordered = stats.build_puzzles_from_items(items, results=results, now=now)
+    assert [p["id"] for p in ordered] == ["p1", "p2", "p3", "p4", "p5"], [p["id"] for p in ordered]
+    assert ordered[0]["due"] and ordered[0]["practised"] and not ordered[0]["solvedBefore"]
+    assert ordered[1]["due"] and ordered[1]["solvedBefore"]
+    assert not ordered[2]["practised"] and not ordered[2]["due"]
+    assert ordered[3]["practised"] and not ordered[3]["due"]
+    assert ordered[4]["solvedBefore"] and not ordered[4]["due"]
+    store.save_puzzle_result("pz-solved", True, now=now)
+    store.save_puzzle_result("pz-revealed", False, now=now)
+    saved = store.get_puzzle_results()
+    assert saved["pz-solved"]["due_at"] == now + 7 * 86400 and saved["pz-solved"]["solved"] == 1
+    assert saved["pz-revealed"]["due_at"] == now + 86400 and saved["pz-revealed"]["solved"] == 0
+
+    # Opening drills come from the user's worst openings with enough games.
+    pgn1 = _pgn_from_san("e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Be3 e5")
+    pgn2 = _pgn_from_san("e4 c5 Nc3 Nc6 g3 g6 Bg2 Bg7")
+    sic = [
+        _game_record("import:sic1", "Sicilian Defense: Najdorf", pgn1, 500),
+        _game_record("import:sic2", "Sicilian Defense: Closed", pgn2, 600),
+    ]
+    store.upsert_games(sic)
+    for i, rec in enumerate(sic):
+        store.save_analysis(rec["id"], {
+            "version": ANALYZER_VERSION,
+            "accuracy": {"white": 60.0 + i, "black": 70.0},
+            "acpl": {"white": 30, "black": 40},
+            "counts": {"white": {"blunder": 1}, "black": {}},
+            "moves": [], "opening": {"name": rec["opening"]},
+        }, 14)
+    drills = stats.build_opening_drills(store.list_review_rows())
+    assert drills["openings"] and drills["openings"][0]["name"] == "Sicilian Defense", drills["openings"]
+    assert drills["openings"][0]["games"] == 2 and drills["openings"][0]["color"] == "white"
+    assert 1 <= len(drills["drills"]) <= 40
+    seen_ids = set()
+    for drill in drills["drills"]:
+        assert drill["kind"] == "opening"
+        assert drill["openingShort"] == "Sicilian Defense"
+        assert drill["color"] == "white" and 1 <= drill["ply"] <= 14
+        assert drill["id"] not in seen_ids
+        seen_ids.add(drill["id"])
+        accepted = drill["accepted"]
+        assert 1 <= len(accepted) <= 4
+        assert all(a.get("uci") and a.get("san") for a in accepted)
+        assert drill["bestUci"] == accepted[0]["uci"]
+        assert drill["bestSan"] == accepted[0]["san"]
+    print("ok  cache, old reviews, filters, puzzle memory and opening drills work")
+
+
 def main():
     check_workers()
     check_import()
     check_export()
     check_stats()
     check_resume_and_partials()
+    check_cache_old_reviews_and_filters()
 
 
 if __name__ == "__main__":

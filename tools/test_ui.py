@@ -83,6 +83,48 @@ eq(s.moments.map((m) => m.ply).join(','), '21,22,70', 'moments order');
 eq(s.moments[0].class, 'blunder', 'first moment');
 eq(s.moments[2].class, 'mistake', 'last moment');
 eq(T.summarize(null).moments.length, 0, 'empty report');
+
+function has(hay, needle, name) {
+  if (hay.indexOf(needle) < 0) {
+    console.error('FAIL ' + name + ': ' + hay);
+    process.exit(1);
+  }
+}
+const fullReport = {
+  headers: {white: 'Alice', black: 'Bob', whiteElo: '1500', blackElo: '1400'},
+  accuracy: {white: 77.0, black: 66.0},
+  counts: {white: {blunder: 1, miss: 0, mistake: 1}, black: {blunder: 1}},
+  opening: {name: 'Sicilian Defense: Najdorf'},
+  moves: moves,
+};
+const st = T.story(fullReport, {you: 'white'});
+has(st, 'Sicilian Defense: Najdorf', 'story opening');
+has(st, '77.0% accuracy', 'story accuracy');
+has(st, '11. Qh5', 'story turning point');
+has(st, 'blunder', 'story blunder');
+has(st, 'middlegame was weakest', 'story weak phase');
+has(st, 'Next: practise 2 slips in Practice mistakes.', 'story next');
+const stB = T.story(fullReport, {you: 'black'});
+has(stB, 'best moment was 11... Nf6 (great)', 'story black best');
+has(stB, 'practise your Sicilian Defense opening', 'story black next');
+eq(T.story(null, {you: 'white'}), '', 'story empty');
+const clockMoves = [
+  {san: 'e4', clock: 300}, {san: 'e5', clock: 290}, {san: 'Qh5', clock: 12},
+  {san: 'Nf6', clock: 20}, {san: 'Kf2', clock: 5}, {san: 'Ke7', clock: null},
+];
+const tcW = T.timeCheck({moves}, clockMoves, 'white');
+eq(tcW.hasData, true, 'tc has data');
+eq(tcW.moves, 3, 'tc timed moves');
+eq(tcW.lowMoves, 2, 'tc low moves');
+eq(tcW.lowSlips, 2, 'tc low slips');
+eq(tcW.lowBlunders, 1, 'tc low blunders');
+eq(tcW.minClock, 5, 'tc min clock');
+eq(tcW.lowList.map((m) => m.ply).join(','), '21,70', 'tc low list');
+const tcB = T.timeCheck({moves}, clockMoves, 'black');
+eq(tcB.moves, 2, 'tc black moves');
+eq(tcB.lowMoves, 1, 'tc black low');
+eq(tcB.lowSlips, 0, 'tc black low slips');
+eq(T.timeCheck({moves}, [{san: 'e4'}, {san: 'e5'}], 'white').hasData, false, 'tc no clocks');
 console.log('UI_HELPERS_OK');
 """
 
@@ -108,7 +150,18 @@ def check_html_and_ids():
         assert os.path.isfile(path), "missing script %s" % script
     for needle in ('id="importBtn"', 'id="puzzlesBtn"', 'id="progressBtn"',
                    'id="filterResult"', 'id="loadMoreBtn"', 'id="cancelAnalyzeBtn"',
-                   'id="exportPgnBtn"', 'id="keyMoments"', 'id="setPerformance"'):
+                   'id="exportPgnBtn"', 'id="keyMoments"', 'id="setPerformance"',
+                   'id="queueBtn"', 'id="queueOldBtn"', 'id="queueStatus"', 'id="queueText"',
+                   'id="queuePauseBtn"', 'id="queueStopBtn"', 'id="oldReviewNote"',
+                   'id="refreshOldBtn"', 'id="gameStory"', 'id="timeCheck"', 'id="retryBtn"',
+                   'id="openingsBtn"', 'id="openingsModal"', 'id="closeOpenings"', 'id="openingsBody"',
+                   'id="puzzleTag"', 'id="progressRange"', 'id="progressSite"',
+                   'id="backupBtn"', 'id="restoreBtn"', 'id="restoreFile"', 'id="cleanupBtn"',
+                   'id="importFiles"', 'id="importFolderBtn"', 'id="importFolder"',
+                   'id="importDrop"', 'id="importProgress"', 'id="kbCursor"', 'id="srStatus"',
+                   'value="contrast"', 'tabindex="0"', 'role="group"', 'aria-label=',
+                   'aria-live="polite"', 'id="importFiles" accept=".pgn,application/x-chess-pgn,text/plain" multiple',
+                   'id="importFolder" webkitdirectory hidden'):
         assert needle in html, "index.html has no %s" % needle
     print("ok  every app.js element exists once in index.html")
 

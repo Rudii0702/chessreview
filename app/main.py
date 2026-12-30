@@ -304,6 +304,9 @@ def main(argv):
     if install.move_into_place(argv):
         print("[chessreview] the installed copy has this launch")
         return
+    # If the previous quit installed an update, the new exe runs a watchdog.
+    # The first UI heartbeat marks it healthy; without one, the old exe returns.
+    update.start_rollback_watch()
 
     headless = "--no-window" in argv
     try:

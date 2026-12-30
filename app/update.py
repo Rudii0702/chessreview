@@ -200,7 +200,16 @@ def pending_update():
     return path
 
 
-def install_script(target, new_file, pid):
+def rollback_paths():
+    """Control files for the health check after a self-update."""
+    base = store.data_dir()
+    return {
+        "marker": os.path.join(base, "update-rollback.flag"),
+        "ready": os.path.join(base, "update-ready.flag"),
+    }
+
+
+def install_script(target, new_file, pid, marker="", ready=""):
     """Write the detached swap script. Paths are baked in, so quoting is safe."""
     script = os.path.join(updates_dir(), "apply-update.cmd")
     body = [
@@ -208,21 +217,28 @@ def install_script(target, new_file, pid):
         "setlocal",
         'set "TARGET=%s"' % target,
         'set "NEW=%s"' % new_file,
+        'set "MARKER=%s"' % marker,
+        'set "READY=%s"' % ready,
         # Wait for this exact process to exit. Backslashes are doubled so the
         # path inside the PowerShell string survives.
         'powershell -NoProfile -Command "while (Get-Process -Id %d -ErrorAction'
         ' SilentlyContinue) { Start-Sleep -Milliseconds 400 }"' % pid,
-        # Copy beside the target first and only then move it into place: a disk
-        # that fills up or a power cut mid-copy leaves the working exe untouched
-        # and the good download intact, instead of a truncated app.
+        # Keep the working exe first, then copy the new one beside the target
+        # and move it into place. A failed copy leaves the old exe untouched.
+        'if exist "%TARGET%" copy /y "%TARGET%" "%TARGET%.old" >nul 2>&1',
+        "if errorlevel 1 goto failed",
         'copy /y "%NEW%" "%TARGET%.new" >nul 2>&1',
         "if errorlevel 1 goto failed",
         'move /y "%TARGET%.new" "%TARGET%" >nul 2>&1',
         "if errorlevel 1 goto failed",
+        'if not "%MARKER%"=="" echo 1>"%MARKER%"',
+        'if not "%READY%"=="" del "%READY%" >nul 2>&1',
         'del "%NEW%" >nul 2>&1',
         "exit /b 0",
         ":failed",
         'del "%TARGET%.new" >nul 2>&1',
+        'del "%TARGET%.old" >nul 2>&1',
+        'if not "%MARKER%"=="" del "%MARKER%" >nul 2>&1',
         "exit /b 1",
         # The script is not deleted from inside itself: cmd keeps reading the file
         # as it runs, and removing it makes cmd print "the batch file cannot be
@@ -234,6 +250,90 @@ def install_script(target, new_file, pid):
     return script
 
 
+def rollback_script(target, old, ready, marker, pid, wait_seconds=45, restart=True):
+    """Write the watchdog that puts the old exe back if the new one fails.
+
+    The new app writes `ready` on its first UI heartbeat. If that does not
+    happen before the timeout, the watchdog stops the new process, restores
+    the saved `.old` copy and starts it again.
+    """
+    script = os.path.join(updates_dir(), "rollback-update.cmd")
+
+    def ps_path(value):
+        return str(value).replace("'", "''")
+
+    body = [
+        "@echo off",
+        "setlocal",
+        'powershell -NoProfile -Command "$deadline=(Get-Date).AddSeconds(%d); '
+        'while ((Get-Date) -lt $deadline) { if (Test-Path -LiteralPath \'%s\') { exit 0 }; '
+        'Start-Sleep -Milliseconds 500 }; exit 1"' % (int(wait_seconds), ps_path(ready)),
+        "if not errorlevel 1 goto good",
+        # The new version is alive but never got healthy (or hung on startup).
+        'powershell -NoProfile -Command "try { Stop-Process -Id %d -Force '
+        '-ErrorAction SilentlyContinue } catch {}"' % int(pid),
+        'if not exist "%s" exit /b 1' % old,
+        'copy /y "%s" "%s.new" >nul 2>&1' % (old, target),
+        "if errorlevel 1 exit /b 1",
+        'move /y "%s.new" "%s" >nul 2>&1' % (target, target),
+        "if errorlevel 1 exit /b 1",
+        'del "%s" >nul 2>&1' % old,
+        'del "%s" >nul 2>&1' % marker,
+        'del "%s" >nul 2>&1' % ready,
+    ]
+    if restart:
+        body.append('start "" "%s"' % target)
+    body += [
+        "exit /b 0",
+        ":good",
+        'del "%s" >nul 2>&1' % old,
+        'del "%s" >nul 2>&1' % marker,
+        'del "%s" >nul 2>&1' % ready,
+        "exit /b 0",
+        "",
+    ]
+    with open(script, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write("\r\n".join(body))
+    return script
+
+
+def start_rollback_watch(wait_seconds=45):
+    """On the first launch after an update, watch that the new exe turns healthy."""
+    files = rollback_paths()
+    if not os.path.isfile(files["marker"]):
+        return False
+    target = sys.executable
+    old = target + ".old"
+    if not os.path.isfile(old):
+        return False
+    if not getattr(sys, "frozen", False) and os.environ.get("CHESSREVIEW_TESTING") != "1":
+        return False
+    try:
+        script = rollback_script(target, old, files["ready"], files["marker"],
+                                 os.getpid(), wait_seconds=wait_seconds)
+        subprocess.Popen(
+            ["cmd.exe", "/c", script],
+            creationflags=0x08000000 | 0x00000008,  # CREATE_NO_WINDOW | DETACHED_PROCESS
+            close_fds=True,
+        )
+        return True
+    except Exception:  # noqa: BLE001 - a rollback helper must never stop startup
+        return False
+
+
+def mark_healthy():
+    """Tell the rollback watchdog the updated app reached its UI."""
+    files = rollback_paths()
+    if not os.path.isfile(files["marker"]):
+        return
+    try:
+        if not os.path.isfile(files["ready"]):
+            with open(files["ready"], "w", encoding="utf-8") as fh:
+                fh.write("ok")
+    except OSError:
+        pass
+
+
 def apply_on_exit():
     """Schedule the swap for when this process exits. Returns a short status."""
     new_file = pending_update()
@@ -241,7 +341,14 @@ def apply_on_exit():
         return "no update ready"
     if not getattr(sys, "frozen", False):
         return "development build; not replacing the running python"
-    script = install_script(sys.executable, new_file, os.getpid())
+    files = rollback_paths()
+    try:
+        if os.path.exists(files["ready"]):
+            os.remove(files["ready"])
+    except OSError:
+        pass
+    script = install_script(sys.executable, new_file, os.getpid(),
+                            files["marker"], files["ready"])
     try:
         subprocess.Popen(
             ["cmd.exe", "/c", script],

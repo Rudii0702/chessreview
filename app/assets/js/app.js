@@ -36,8 +36,13 @@ const state = {
   variation: null, variationBusy: false, variationSeq: 0,
   selectedSq: null, legal: null, press: null, pendingPromotion: null,
   gamesTotal: 0, hasMore: false, resumable: false, cancelling: false,
-  puzzle: null, puzzles: [], puzzleIndex: 0, returnGameId: null,
+  puzzle: null, puzzles: [], puzzleIndex: 0, returnGameId: null, puzzleKind: 'mistake',
+  oldAnalysis: false, queue: null, queueSeq: null, progressData: null, kbSq: null,
 };
+
+let pendingImportFiles = [];
+const PIECE_WORDS = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const BOARD_LABEL = 'Chess board. Use the arrow keys to move the cursor and Enter to select a square.';
 
 const legalCache = new Map();
 const legalPending = new Map();
@@ -108,6 +113,10 @@ function sqFromName(name) {
   return (8 - rank) * 8 + file;
 }
 
+function sqName(sq) {
+  return 'abcdefgh'[sq % 8] + String(8 - Math.floor(sq / 8));
+}
+
 function displayToSq(col, row) {
   return state.flipped ? (7 - row) * 8 + (7 - col) : row * 8 + col;
 }
@@ -156,6 +165,8 @@ function renderSquares() {
       const div = document.createElement('div');
       div.className = 'sq ' + ((file + rank) % 2 === 0 ? 'light' : 'dark');
       div.dataset.sq = String(sq);
+      div.setAttribute('role', 'img');
+      div.setAttribute('aria-label', sqName(sq) + ', empty');
       if (row === 7) {
         const s = document.createElement('span');
         s.className = 'coord file';
@@ -206,6 +217,15 @@ function renderPieces(fen, animFrom, animTo) {
     placeEl(node, sq);
     layer.appendChild(node);
     state.pieceEls.set(sq, node);
+  }
+  // Keep each square's spoken label in step with the pieces on it.
+  for (let sq = 0; sq < 64; sq++) {
+    const cell = state.sqEls[sq];
+    if (!cell) continue;
+    const piece = target[sq];
+    cell.setAttribute('aria-label', sqName(sq) + ', ' + (piece
+      ? (piece.color === 'w' ? 'white ' : 'black ') + PIECE_WORDS[piece.type]
+      : 'empty'));
   }
 }
 
@@ -582,6 +602,9 @@ function renderReport() {
   const momentsEl = $('#keyMoments');
   const phaseEl = $('#phaseAccuracy');
   const exportBtn = $('#exportPgnBtn');
+  const oldNote = $('#oldReviewNote');
+  const storyEl = $('#gameStory');
+  const timeEl = $('#timeCheck');
   if (!r) {
     accRow.innerHTML = '<div class="acc empty">Analyze this game to see your accuracy</div>';
     table.innerHTML = '';
@@ -591,6 +614,9 @@ function renderReport() {
     momentsEl.innerHTML = '';
     phaseEl.hidden = true;
     phaseEl.innerHTML = '';
+    if (oldNote) oldNote.hidden = true;
+    if (storyEl) { storyEl.hidden = true; storyEl.innerHTML = ''; }
+    if (timeEl) { timeEl.hidden = true; timeEl.innerHTML = ''; }
     if (exportBtn) exportBtn.hidden = true;
     updateAnalyzeButton();
     renderControls();
@@ -624,6 +650,14 @@ function renderReport() {
     : 'Your game: nothing worse than a good move.';
   verdict.hidden = false;
   renderReviewSummary(r);
+  if (oldNote) oldNote.hidden = !state.oldAnalysis;
+  if (storyEl) {
+    const text = CR_TOOLS ? CR_TOOLS.story(r, { you: mine }) : '';
+    storyEl.hidden = !text;
+    storyEl.innerHTML = text
+      ? '<div class="summary-head">Game story</div><p>' + esc(text) + '</p>' : '';
+  }
+  renderTimeCheck(r, mine);
   if (exportBtn) exportBtn.hidden = false;
 
   let html = '<div class="class-row head"><span>Move type</span><span class="num">White</span>' +
@@ -700,6 +734,37 @@ function renderReviewSummary(r) {
   }
 }
 
+function formatClock(sec) {
+  const total = Math.max(0, Math.round(Number(sec) || 0));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+// One line about the time left on your moves, when the game has clocks.
+function renderTimeCheck(r, mine) {
+  const el = $('#timeCheck');
+  if (!el || !CR_TOOLS) return;
+  const tc = CR_TOOLS.timeCheck(r, state.moves, mine);
+  if (!tc.hasData) { el.hidden = true; el.innerHTML = ''; return; }
+  let text;
+  if (tc.lowMoves === 0) {
+    text = 'You had at least 30 seconds left on each of your ' + tc.moves + ' timed moves.';
+  } else {
+    text = 'You played ' + tc.lowMoves + ' of your ' + tc.moves +
+      ' timed moves with under 30 seconds left.';
+    if (tc.lowSlips > 0) {
+      text += ' ' + tc.lowSlips + ' of those ' + (tc.lowSlips === 1
+        ? 'was a mistake, miss or blunder' : 'were mistakes, misses or blunders') +
+        (tc.lowBlunders ? ' (' + tc.lowBlunders + ' blunder' + (tc.lowBlunders === 1 ? '' : 's') + ')' : '') + '.';
+    } else {
+      text += ' None of them were mistakes, misses or blunders.';
+    }
+  }
+  el.hidden = false;
+  el.innerHTML = '<div class="summary-head">Time check</div><p>' + esc(text) + '</p>';
+}
+
 function renderMoves() {
   const list = $('#moveList');
   const moves = state.moves;
@@ -725,9 +790,12 @@ function renderMoves() {
 function moveCell(mv, index, report) {
   const cls = report && report.moves[index] ? report.moves[index].class : null;
   const active = state.ply === index + 1 ? ' active' : '';
+  const clock = typeof mv.clock === 'number'
+    ? '<span class="move-clock" title="Time left after this move">' + formatClock(mv.clock) + '</span>'
+    : '';
   return '<div class="move-cell' + active + '" data-ply="' + (index + 1) + '">' +
     (cls ? '<span class="cls-badge ' + cls + '">' + (GLYPH[cls] || '') + '</span>' : '') +
-    '<span class="san">' + esc(mv.san) + '</span></div>';
+    '<span class="san">' + esc(mv.san) + '</span>' + clock + '</div>';
 }
 
 function noteBullets(items) {
@@ -878,7 +946,9 @@ function renderCoach() {
     renderPuzzleCoach();
     return;
   }
+  const retryBtn = $('#retryBtn');
   if (actions) actions.hidden = false;
+  if (retryBtn) retryBtn.hidden = true;
   if (state.variation) {
     renderVariationCoach();
     return;
@@ -908,10 +978,15 @@ function renderCoach() {
   // A book move has no "best move" to offer: take the button out of the row
   // entirely (Explain stretches to fill it) and put it back on the next move
   // that is not theory.
+  announce('Move ' + state.ply + ': ' + mv.san + (mv.class && mv.class !== 'book' && mv.class !== 'best' ? ', ' + (LABEL[mv.class] || mv.class) : '') + '.');
   const bookMove = mv.class === 'book';
   const bestBtn = $('#showBestBtn');
   bestBtn.style.display = bookMove ? 'none' : '';
   bestBtn.textContent = state.showBest ? 'Hide best move' : 'Show best move';
+  if (retryBtn) {
+    retryBtn.hidden = !(mv.bestUci && mv.fenBefore &&
+      ['blunder', 'miss', 'mistake'].includes(mv.class));
+  }
   title.innerHTML = '<span class="text-' + mv.class + '">' + (LABEL[mv.class] || '') + '</span>' +
     ' &middot; ' + esc(mv.num) + (mv.color === 'white' ? '.' : '...') + ' ' + esc(mv.san);
   text.textContent = mv.coach.text;
@@ -955,8 +1030,9 @@ function renderControls() {
     const canMove = ((state.report && !puzzleActive) || puzzleOpen) && !state.busy && !state.variationBusy;
     board.classList.toggle('can-move', !!canMove);
     board.title = puzzleActive
-      ? (puzzleOpen ? 'Find the best move for ' + (state.puzzle.item.color === 'black' ? 'Black' : 'White') + '.' : '')
-      : (state.report ? 'Drag a piece, or click it and then its square, to try another move.' : '');
+      ? (puzzleOpen ? (state.puzzle.item.kind === 'opening' ? 'Find a book move for ' : 'Find the best move for ') +
+        (state.puzzle.item.color === 'black' ? 'Black' : 'White') + '. Arrow keys move the cursor; Enter selects.' : '')
+      : (state.report ? 'Drag a piece, or click it and then its square, to try another move. When the board has focus, arrow keys move the cursor and Enter selects.' : '');
   }
   renderPuzzleControls();
   if (!active) return;
@@ -1405,10 +1481,26 @@ function clearPuzzleState() {
   state.puzzles = [];
   state.puzzleIndex = 0;
   state.returnGameId = null;
+  state.puzzleKind = 'mistake';
 }
 
 function puzzleTurnText(p) {
   return p.color === 'black' ? 'Black to move' : 'White to move';
+}
+
+function puzzleAcceptedUcis(p) {
+  if (p && Array.isArray(p.accepted) && p.accepted.length) {
+    return p.accepted.map((a) => String(a.uci || '').toLowerCase()).filter(Boolean);
+  }
+  return p && p.bestUci ? [String(p.bestUci).toLowerCase()] : [];
+}
+
+// Remember the result on the server so puzzles come back spaced out over time.
+function savePuzzleResult(pz, solved) {
+  if (!pz || !pz.item || !pz.item.id) return;
+  if (pz.saved) return;
+  pz.saved = true;
+  api('/api/puzzles/result', { id: pz.item.id, solved: !!solved }).catch(() => {});
 }
 
 function renderPuzzleControls() {
@@ -1418,11 +1510,14 @@ function renderPuzzleControls() {
   if (!pz) { bar.hidden = true; return; }
   bar.hidden = false;
   const p = pz.item;
+  const opening = p.kind === 'opening' || state.puzzleKind === 'opening';
+  const tag = $('#puzzleTag');
+  if (tag) tag.textContent = opening ? 'Opening' : 'Puzzle';
   let status;
-  if (pz.solved) status = 'Correct! Best move: ' + p.bestSan;
-  else if (pz.revealed) status = 'Best move: ' + p.bestSan;
+  if (pz.solved) status = opening ? 'Book move! ' + p.bestSan : 'Correct! Best move: ' + p.bestSan;
+  else if (pz.revealed) status = (opening ? 'Book move: ' : 'Best move: ') + p.bestSan;
   else if (pz.wrong) status = 'Not quite \u2014 try again';
-  else status = 'Puzzle ' + (pz.index + 1) + ' of ' + state.puzzles.length + ' \u00b7 ' + puzzleTurnText(p);
+  else status = (opening ? 'Opening drill ' : 'Puzzle ') + (pz.index + 1) + ' of ' + state.puzzles.length + ' \u00b7 ' + puzzleTurnText(p);
   $('#puzzleStatus').textContent = status;
   const answer = $('#puzzleAnswerBtn');
   answer.hidden = pz.solved || pz.revealed;
@@ -1436,11 +1531,30 @@ function renderPuzzleCoach() {
   const p = pz.item;
   const actions = $('#coachActions');
   if (actions) actions.hidden = true;
-  $('#coachCard').style.borderTopColor = CLASS_COLOR[p.class] || '';
+  const opening = p.kind === 'opening' || state.puzzleKind === 'opening';
+  $('#coachCard').style.borderTopColor = opening ? '' : (CLASS_COLOR[p.class] || '');
   const side = p.color === 'black' ? 'Black' : 'White';
   const label = LABEL[p.class] || 'Mistake';
   const box = $('#coachDetail');
   if (pz.solved || pz.revealed) {
+    if (opening) {
+      $('#coachTitle').innerHTML = '<span class="text-good">Opening</span> &middot; ' + (pz.index + 1);
+      let text = pz.solved
+        ? '<b>' + esc(p.bestSan) + '</b> is a book move.'
+        : 'The book move here is <b>' + esc(p.bestSan) + '</b>.';
+      const others = (p.accepted || []).filter((a) =>
+        String(a.uci || '').toLowerCase() !== String(p.bestUci || '').toLowerCase());
+      if (others.length) {
+        text += '<div class="accepted-list">Also fine: ' +
+          others.slice(0, 4).map((a) => esc(a.san)).join(', ') + '</div>';
+      }
+      $('#coachText').innerHTML = text;
+      box.innerHTML = '<div class="note-head subtle">Your opening</div><div class="note-reason">' +
+        esc(p.openingShort || p.opening || '') + '</div>';
+      box.hidden = false;
+      box.scrollTop = 0;
+      return;
+    }
     $('#coachTitle').innerHTML = '<span class="text-' + p.class + '">' + esc(label) +
       '</span> &middot; puzzle ' + (pz.index + 1);
     let text = (pz.solved ? 'Correct! The best move is ' : 'The best move was ') +
@@ -1458,6 +1572,19 @@ function renderPuzzleCoach() {
     box.innerHTML = html;
     box.hidden = false;
     box.scrollTop = 0;
+    return;
+  }
+  if (opening) {
+    $('#coachTitle').textContent = 'opening drill ' + (pz.index + 1) + ' of ' + state.puzzles.length;
+    let text = 'Find a book move for <b>' + side + '</b>' +
+      (p.openingShort ? ' in the ' + esc(p.openingShort) : '') + '.';
+    if (pz.wrong) {
+      text = 'Not quite' + (pz.lastSan ? ' \u2014 ' + esc(pz.lastSan) + ' is not in your book' : '') +
+        '. Try again, or show the answer.';
+    }
+    $('#coachText').innerHTML = text;
+    box.hidden = true;
+    box.innerHTML = '';
     return;
   }
   $('#coachTitle').textContent = 'puzzle ' + (pz.index + 1) + ' of ' + state.puzzles.length +
@@ -1483,6 +1610,7 @@ async function openPuzzles() {
       toast('No puzzles yet \u2014 analyze a game with a mistake, miss or blunder first.');
       return;
     }
+    state.puzzleKind = 'mistake';
     state.puzzles = puzzles;
     state.returnGameId = state.game ? state.game.id : null;
     enterPuzzle(0);
@@ -1502,6 +1630,7 @@ function enterPuzzle(index) {
   state.moves = [];
   state.fens = [p.fen];
   state.report = null;
+  state.oldAnalysis = false;
   state.ply = 0;
   state.flipped = p.color === 'black';
   state.step = null;
@@ -1521,7 +1650,10 @@ function enterPuzzle(index) {
   renderCoach();
   renderControls();
   renderGames();
-  $('#plyIndicator').textContent = 'Puzzle';
+  const isOpening = p.kind === 'opening' || state.puzzleKind === 'opening';
+  $('#plyIndicator').textContent = isOpening ? 'Opening drill' : 'Puzzle';
+  announce(isOpening ? 'Opening drill ' + (index + 1) + ' of ' + state.puzzles.length
+    : 'Puzzle ' + (index + 1) + ' of ' + state.puzzles.length + '. ' + puzzleTurnText(p));
   $('#firstBtn').disabled = true;
   $('#prevBtn').disabled = true;
   $('#nextBtn').disabled = true;
@@ -1568,10 +1700,11 @@ function playPuzzleMove(fen, option) {
   state.selectedSq = null;
   state.legal = null;
   hidePromotionPicker();
-  if (uci === String(pz.item.bestUci || '').toLowerCase()) {
+  if (puzzleAcceptedUcis(pz.item).indexOf(uci) >= 0) {
     pz.solved = true;
     pz.wrongUci = '';
     playMoveSound({ san: pz.item.bestSan || '' });
+    savePuzzleResult(pz, true);
   } else {
     pz.wrong += 1;
     pz.wrongUci = uci;
@@ -1583,6 +1716,7 @@ function playPuzzleMove(fen, option) {
   renderBadge();
   renderCoach();
   renderControls();
+  announce(pz.solved ? 'Correct. ' + (pz.item.bestSan || '') + ' is the answer.' : 'Not quite. Try again.');
 }
 
 function revealPuzzle() {
@@ -1590,16 +1724,86 @@ function revealPuzzle() {
   if (!pz || pz.solved || pz.revealed) return;
   pz.revealed = true;
   pz.wrongUci = '';
+  savePuzzleResult(pz, false);
   highlight();
   drawArrows();
   renderCoach();
   renderControls();
+  announce('The answer is ' + (pz.item.bestSan || '') + '.');
 }
 
 function nextPuzzle() {
   if (!state.puzzle) return;
   if (state.puzzleIndex + 1 >= state.puzzles.length) { exitPuzzle(); return; }
   enterPuzzle(state.puzzleIndex + 1);
+}
+
+// Practise one slip from the game on the board, then come back to the review.
+function retryReviewedMove() {
+  const r = state.report;
+  const mv = r && r.moves ? r.moves[state.ply - 1] : null;
+  if (!mv || !mv.bestUci || !mv.fenBefore) return;
+  if (!['blunder', 'miss', 'mistake'].includes(mv.class)) return;
+  if (state.busy) { toast('Wait for the review to finish before practicing.'); return; }
+  if (state.puzzle) return;
+  if (state.variation || state.variationBusy) exitVariation();
+  const headers = r.headers || {};
+  const item = {
+    id: 'retry:' + (state.game ? state.game.id : '') + ':' + mv.ply,
+    kind: 'retry', class: mv.class, color: mv.color, fen: mv.fenBefore,
+    san: mv.san, bestUci: mv.bestUci, bestSan: mv.bestSan || '',
+    pvSan: mv.pvSan || [], coach: mv.coach || '',
+    opening: r.opening ? r.opening.name : '',
+    white: headers.white || (mv.color === 'white' ? 'You' : 'Opponent'),
+    black: headers.black || (mv.color === 'black' ? 'You' : 'Opponent'),
+  };
+  state.puzzleKind = 'mistake';
+  state.puzzles = [item];
+  state.returnGameId = state.game ? state.game.id : null;
+  enterPuzzle(0);
+}
+
+// ------------------------------------------------------------- opening drills
+function openingDrillHtml() {
+  const data = state.openingDrills;
+  if (!data || !data.openings || !data.openings.length) {
+    return '<p class="muted">No openings to practise yet. Review at least two games that start with the same opening.</p>';
+  }
+  let html = '<p class="muted small">Drills come from the openings where you score lowest. Pick one opening.</p>';
+  html += data.openings.map((o) => {
+    const score = Math.round((Number(o.score) || 0) * 100);
+    return '<button type="button" class="opening-row" data-opening="' + esc(o.name) + '">' +
+      '<span class="opening-name">' + esc(o.name) + '</span>' +
+      '<span class="muted small">' + o.games + ' game' + (o.games === 1 ? '' : 's') + ' \u00b7 ' +
+      score + '% score \u00b7 ' + (o.color === 'black' ? 'Black' : 'White') + '</span></button>';
+  }).join('');
+  return html;
+}
+
+async function openOpenings() {
+  if (state.busy) { toast('Wait for the review to finish before practicing.'); return; }
+  if (state.variation || state.variationBusy) exitVariation();
+  if (state.puzzle) { toast('Finish this practice first.'); return; }
+  try {
+    const data = await api('/api/practice/openings');
+    state.openingDrills = data;
+    $('#openingsBody').innerHTML = openingDrillHtml();
+    $('#openingsModal').hidden = false;
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function startOpeningDrills(name) {
+  if (state.puzzle) return;
+  const data = state.openingDrills;
+  const drills = ((data && data.drills) || []).filter((d) => d.openingShort === name);
+  if (!drills.length) { toast('No drills for that opening yet.'); return; }
+  $('#openingsModal').hidden = true;
+  state.puzzleKind = 'opening';
+  state.puzzles = drills;
+  state.returnGameId = state.game ? state.game.id : null;
+  enterPuzzle(0);
 }
 
 // ------------------------------------------------------------------ sound
@@ -1817,6 +2021,7 @@ async function selectGame(id) {
     state.moves = g.moves || [];
     state.fens = g.startFen ? [g.startFen].concat(state.moves.map((m) => m.fen)) : [];
     state.report = g.analysis || null;
+    state.oldAnalysis = !!g.analysisOld;
     state.resumable = !!g.resumable;
     state.flipped = g.user_color === 'black';
     state.ply = 0;
@@ -1876,6 +2081,7 @@ async function analyze() {
     }
     state.report = report;
     state.game.analysis = report;
+    state.oldAnalysis = false;
     state.resumable = false;
     renderReport();
     renderPlayers();
@@ -2024,38 +2230,106 @@ async function exportPgn() {
 }
 
 function openImport() {
+  pendingImportFiles = [];
   $('#importModal').hidden = false;
   $('#importText').value = '';
-  $('#importFile').value = '';
+  $('#importFiles').value = '';
+  $('#importFolder').value = '';
+  $('#importProgress').hidden = true;
+  $('#importProgress').textContent = '';
+  $('#importDrop').classList.remove('over');
   $('#importText').focus();
+}
+
+function pgnFilesFrom(files) {
+  return Array.from(files || []).filter((f) =>
+    /\.pgn$/i.test(f.name || '') || f.type === 'application/x-chess-pgn');
+}
+
+function setImportFiles(files) {
+  const list = pgnFilesFrom(files);
+  pendingImportFiles = list;
+  const label = $('#importProgress');
+  if (!list.length) {
+    label.hidden = true;
+    label.textContent = '';
+    return;
+  }
+  label.hidden = false;
+  label.textContent = list.length + ' PGN file' + (list.length === 1 ? '' : 's') + ' ready: ' +
+    list.slice(0, 3).map((f) => f.name).join(', ') + (list.length > 3 ? ' and more' : '');
 }
 
 async function doImport() {
   const btn = $('#doImport');
-  const fileInput = $('#importFile');
-  let text = $('#importText').value.trim();
+  const label = $('#importProgress');
+  const text = $('#importText').value.trim();
+  const files = pendingImportFiles.slice();
+  if (!text && !files.length) {
+    const picked = pgnFilesFrom($('#importFiles').files);
+    if (picked.length) files.push(...picked);
+  }
+  if (!text && !files.length) { toast('Choose a PGN file or paste PGN text first.'); return; }
+  btn.disabled = true;
+  let added = 0, skipped = 0, lastId = null, filesDone = 0;
+  const failed = [];
   try {
-    if (!text && fileInput.files && fileInput.files[0]) {
-      text = (await fileInput.files[0].text()).trim();
+    if (files.length) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        btn.textContent = 'Importing ' + (i + 1) + ' of ' + files.length + '\u2026';
+        if (label) {
+          label.hidden = false;
+          label.textContent = 'Importing file ' + (i + 1) + ' of ' + files.length + ' \u2014 ' + file.name;
+        }
+        let content = '';
+        try {
+          content = (await file.text()).trim();
+        } catch (err) {
+          failed.push(file.name);
+          continue;
+        }
+        if (!content) { skipped += 1; continue; }
+        try {
+          const res = await api('/api/import', { pgn: content });
+          added += Number(res.added) || 0;
+          skipped += Number(res.skipped) || 0;
+          if (res.id) lastId = res.id;
+          filesDone += 1;
+        } catch (err) {
+          failed.push(file.name + ' (' + err.message + ')');
+        }
+      }
+      if (!filesDone && failed.length) { toast('Import failed: ' + failed[0]); return; }
+    } else {
+      btn.textContent = 'Importing\u2026';
+      const res = await api('/api/import', { pgn: text });
+      added = Number(res.added) || 0;
+      skipped += Number(res.skipped) || 0;
+      lastId = res.id || null;
     }
-    if (!text) { toast('Choose a PGN file or paste PGN text first.'); return; }
-    btn.disabled = true;
-    btn.textContent = 'Importing\u2026';
-    const res = await api('/api/import', { pgn: text });
     $('#importModal').hidden = true;
     resetGameFilters();
     await refreshGames();
-    if (res.id) await selectGame(res.id);
+    if (lastId) await selectGame(lastId);
     ensureGameListed();
     renderGames();
-    if (res.added === 0) toast('That game is already in your list', 'ok');
-    else if (res.added === 1) toast('Game imported', 'ok');
-    else toast('Imported ' + res.added + ' games', 'ok');
+    let msg;
+    if (added === 0 && !failed.length) msg = 'No new games \u2014 they are already in your list';
+    else msg = 'Imported ' + added + ' game' + (added === 1 ? '' : 's');
+    if (files.length > 1) msg += ' from ' + filesDone + ' file' + (filesDone === 1 ? '' : 's');
+    if (skipped) msg += ' \u00b7 ' + skipped + ' skipped';
+    if (failed.length) {
+      msg += ' \u00b7 ' + failed.length + ' file' + (failed.length === 1 ? '' : 's') + ' failed';
+    }
+    toast(msg, 'ok');
   } catch (err) {
     toast(err.message);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Import game';
+    if (label) { label.hidden = true; label.textContent = ''; }
+    pendingImportFiles = [];
   }
 }
 
@@ -2096,16 +2370,44 @@ function trendSvg(games) {
 function progressHtml(data) {
   const s = data.summary || {};
   if (!(Number(s.reviews) > 0)) {
+    const filters = data.filters || {};
+    if ((filters.site && filters.site !== 'all') || Number(filters.last) > 0) {
+      return '<div class="empty-state">No reviews match these filters.</div>';
+    }
     return '<div class="empty-state">Review a game to see your progress here. Accuracy trends, ' +
       'results and openings appear after your first review.</div>';
   }
+  if (!(Number(s.matching) > 0)) {
+    return '<div class="empty-state">No reviews match these filters.</div>';
+  }
   const recent = data.games || [];
-  let html = '<div class="stat-grid">';
-  html += '<div class="stat"><span class="stat-label">Reviews</span><span class="stat-value">' + s.reviews + '</span></div>';
+  let html = '';
+  if (s.older) {
+    html += '<p class="muted small older-note">Showing ' + s.matching + ' of ' + s.reviews +
+      ' reviews that match these filters.</p>';
+  }
+  html += '<div class="stat-grid">';
+  html += '<div class="stat"><span class="stat-label">Reviews</span><span class="stat-value">' + s.matching + '</span></div>';
   html += '<div class="stat"><span class="stat-label">Average accuracy</span><span class="stat-value">' + numText(s.accuracy, 1) + '<small>%</small></span></div>';
   html += '<div class="stat"><span class="stat-label">Blunders + misses</span><span class="stat-value">' + numText(s.blunder_rate, 1) + '<small> per 100 moves</small></span></div>';
   html += '<div class="stat"><span class="stat-label">Average loss</span><span class="stat-value">' + Math.round(Number(s.acpl) || 0) + '<small> cp</small></span></div>';
   html += '</div>';
+  const cmp = data.compare;
+  if (cmp && cmp.last && cmp.last.games) {
+    const cur = cmp.last;
+    const prev = cmp.prev || {};
+    let text = 'Last ' + cur.games + ' review' + (cur.games === 1 ? '' : 's') + ': ' +
+      numText(cur.accuracy, 1) + '% accuracy, ' + numText(cur.blunder_rate, 1) +
+      ' blunders + misses per 100 moves';
+    if (prev.games) {
+      text += '. The ' + prev.games + ' before that: ' + numText(prev.accuracy, 1) +
+        '% accuracy and ' + numText(prev.blunder_rate, 1) + '.';
+    } else {
+      text += '. Review more games to compare with earlier form.';
+    }
+    html += '<div class="progress-section compare-box"><div class="summary-head">Recent form</div><p>' +
+      esc(text) + '</p></div>';
+  }
   html += '<div class="progress-section"><div class="summary-head">Accuracy trend ' +
     '<span class="muted small">(last ' + Math.min(30, recent.length) + ' reviews)</span></div>' +
     trendSvg(recent) + '</div>';
@@ -2133,12 +2435,26 @@ function progressHtml(data) {
   }
 
   const openings = data.openings || [];
+  const openDetail = state.openingDetail;
   html += '<div class="progress-section"><div class="summary-head">Openings where you score worst</div>';
   if (openings.length) {
     html += '<table class="progress-table"><tr><th>Opening</th><th>Games</th><th>Score</th><th>Avg accuracy</th></tr>' +
-      openings.map((o) => '<tr><td>' + esc(o.name) + '</td><td>' + o.games + '</td><td>' +
-        numText(o.score, 0) + '%</td><td>' + numText(o.accuracy, 1) + '%</td></tr>').join('') +
-      '</table>';
+      openings.map((o) => {
+        const open = !!(openDetail && openDetail.name === o.name);
+        let row = '<tr class="opening-tr' + (open ? ' open' : '') + '"><td><button type="button" class="link-btn" data-opening="' +
+          esc(o.name) + '">' + esc(o.name) + '</button></td><td>' + o.games + '</td><td>' +
+          numText(o.score, 0) + '%</td><td>' + numText(o.accuracy, 1) + '%</td></tr>';
+        if (open) {
+          const list = (o.games_list || []).map((g) =>
+            '<button type="button" class="link-btn game-link" data-game-id="' + esc(g.id) + '">' +
+            esc(g.opponent || '?') + ' \u00b7 ' + esc(g.result || '') + ' \u00b7 ' + esc(g.date || '') +
+            ' \u00b7 ' + numText(g.accuracy, 1) + '%</button>').join('');
+          row += '<tr class="opening-detail-row"><td colspan="4"><div class="opening-detail" id="openingDetail">' +
+            '<div class="muted small">' + o.games + ' reviewed game' + (o.games === 1 ? '' : 's') +
+            ' in ' + esc(o.name) + '. Click a game to open its review:</div>' + list + '</div></td></tr>';
+        }
+        return row;
+      }).join('') + '</table>';
   } else {
     html += '<p class="muted small">Review at least two games in the same opening to see this.</p>';
   }
@@ -2146,15 +2462,298 @@ function progressHtml(data) {
   return html;
 }
 
-async function openProgress() {
-  const modal = $('#progressModal');
-  modal.hidden = false;
+async function loadProgress() {
   const body = $('#progressBody');
   body.innerHTML = '<div class="empty-state">Loading\u2026</div>';
+  const games = $('#progressRange') ? $('#progressRange').value : '0';
+  const site = $('#progressSite') ? $('#progressSite').value : 'all';
   try {
-    body.innerHTML = progressHtml(await api('/api/stats'));
+    const data = await api('/api/stats?games=' + encodeURIComponent(games) +
+      '&site=' + encodeURIComponent(site));
+    state.progressData = data;
+    body.innerHTML = progressHtml(data);
   } catch (err) {
     body.innerHTML = '<div class="empty-state">' + esc(err.message) + '</div>';
+  }
+}
+
+function openProgress() {
+  state.openingDetail = null;
+  const modal = $('#progressModal');
+  modal.hidden = false;
+  loadProgress();
+}
+
+// ------------------------------------------------------------------ background queue
+
+function queueText(q) {
+  if (!q) return '';
+  let text;
+  if (q.running) text = 'Reviewing ' + Math.min(q.done + 1, Math.max(q.total, 1)) + ' of ' + q.total;
+  else if (q.paused && q.remaining) text = 'Paused after ' + q.done + ' of ' + q.total;
+  else text = 'Finished ' + q.done + ' of ' + q.total + ' review' + (q.total === 1 ? '' : 's');
+  if (q.lastStatus === 'error' && q.error) text += ' \u00b7 ' + q.error;
+  return text;
+}
+
+function updateQueueUi(q) {
+  if (!q) return;
+  state.queue = q;
+  const box = $('#queueStatus');
+  const active = !!(q.running || (q.paused && q.remaining));
+  if (box) box.hidden = !active;
+  const text = $('#queueText');
+  if (text) text.textContent = queueText(q);
+  const pause = $('#queuePauseBtn');
+  if (pause) pause.textContent = q.paused ? 'Resume' : 'Pause';
+  const queueBtn = $('#queueBtn');
+  if (queueBtn) {
+    queueBtn.disabled = !!q.running;
+    queueBtn.textContent = q.unreviewed ? 'Review unreviewed (' + q.unreviewed + ')' : 'Review unreviewed';
+  }
+  const oldBtn = $('#queueOldBtn');
+  if (oldBtn) {
+    oldBtn.hidden = !q.old;
+    oldBtn.disabled = !!q.running;
+    oldBtn.textContent = 'Refresh old reviews (' + (q.old || 0) + ')';
+  }
+}
+
+async function startQueue(mode) {
+  try {
+    const q = await api('/api/queue/start', { mode: mode || 'unreviewed' });
+    if (q.started === false && !q.total) {
+      toast(mode === 'old' ? 'No old reviews to refresh.' : 'No unreviewed games left.', 'ok');
+    } else if (mode === 'old' && q.started !== false) {
+      toast('Refreshing ' + q.total + ' old review' + (q.total === 1 ? '' : 's') + ' in the background', 'ok');
+    } else if (q.started !== false) {
+      toast('Reviewing ' + q.total + ' game' + (q.total === 1 ? '' : 's') + ' in the background', 'ok');
+    }
+    updateQueueUi(q);
+  } catch (err) {
+    toast(err.message);
+    try { updateQueueUi(await api('/api/queue/status')); } catch (e) { /* ignore */ }
+  }
+}
+
+async function setQueuePaused(paused) {
+  try {
+    updateQueueUi(await api('/api/queue/pause', { paused: !!paused }));
+  } catch (err) { toast(err.message); }
+}
+
+async function stopQueue() {
+  try {
+    updateQueueUi(await api('/api/queue/stop', {}));
+    toast('Review queue stopped');
+  } catch (err) { toast(err.message); }
+}
+
+// Called on every heartbeat. When a game finishes, reload the list and the
+// open review so the new report appears without a click.
+function onQueueUpdate(q) {
+  if (!q) return;
+  updateQueueUi(q);
+  if (typeof q.seq !== 'number') return;
+  if (state.queueSeq === null) { state.queueSeq = q.seq; return; }
+  if (q.seq === state.queueSeq) return;
+  state.queueSeq = q.seq;
+  if (q.last && (q.lastStatus === 'done' || q.lastStatus === 'error')) {
+    if (state.busy) return;
+    refreshGames().then(() => {
+      if (state.game && state.game.id === q.last && !state.puzzle) return selectGame(q.last);
+      return null;
+    }).catch(() => {});
+  } else if (!q.running) {
+    refreshGames().catch(() => {});
+  }
+}
+
+// ------------------------------------------------------------------ backup, restore, cleanup
+
+async function backupData() {
+  const btn = $('#backupBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/backup', { headers: authHeaders() });
+    if (!res.ok) {
+      let msg = 'Backup failed.';
+      try { msg = (await res.json()).error || msg; } catch (e) { /* ignore */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = /filename="?([^";]+)"?/i.exec(disp);
+    const name = m ? m[1] : 'ChessReview-backup.zip';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Backup saved: ' + name, 'ok');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function restoreBackup(file) {
+  if (!file) return;
+  const ok = window.confirm('Restore from this backup? Your current games, reviews and settings will be replaced.');
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/restore', {
+      method: 'POST',
+      headers: Object.assign(authHeaders(), { 'Content-Type': 'application/zip' }),
+      body: file,
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    if (!res.ok) throw new Error(data.error || 'Restore failed.');
+    const boot = await api('/api/bootstrap');
+    state.settings = boot.settings;
+    fillPieceSets(boot.pieceSets);
+    applyTheme(boot.settings.theme);
+    applyLook();
+    state.games = boot.games || [];
+    state.gamesTotal = typeof boot.gamesTotal === 'number' ? boot.gamesTotal : state.games.length;
+    state.hasMore = state.games.length < state.gamesTotal;
+    if (typeof boot.syncSeq === 'number') state.syncSeq = boot.syncSeq;
+    if (typeof boot.openSeq === 'number') state.openSeq = boot.openSeq;
+    state.queueSeq = boot.queue && typeof boot.queue.seq === 'number' ? boot.queue.seq : null;
+    updateQueueUi(boot.queue);
+    state.game = null;
+    state.report = null;
+    state.oldAnalysis = false;
+    state.moves = [];
+    state.fens = [];
+    renderGames();
+    if (state.games.length) await selectGame(state.games[0].id);
+    else {
+      redraw(); renderPlayers(); renderReport(); renderMoves(); renderGraph();
+      renderEval(); renderCoach(); renderControls();
+    }
+    toast('Backup restored \u2014 ' + data.games + ' game' + (data.games === 1 ? '' : 's'), 'ok');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    const input = $('#restoreFile');
+    if (input) input.value = '';
+  }
+}
+
+async function cleanupData() {
+  const ok = window.confirm('Remove cached progress, puzzle memory and unused saved data? Your games and reviews stay.');
+  if (!ok) return;
+  try {
+    const res = await api('/api/cleanup', {});
+    toast('Cleaned up ' + (res.removed || 0) + ' unused item' + (res.removed === 1 ? '' : 's'), 'ok');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+// ------------------------------------------------------------------ accessibility helpers
+
+let announceTimer = null;
+function announce(text) {
+  const el = $('#srStatus');
+  if (!el) return;
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => { el.textContent = text; }, 30);
+}
+
+function boardCanMove() {
+  if (state.puzzle) return !(state.puzzle.solved || state.puzzle.revealed) && !state.busy;
+  return !!state.report && !state.variation && !state.variationBusy && !state.busy;
+}
+
+function paintKbCursor() {
+  const cur = $('#kbCursor');
+  if (!cur) return;
+  if (state.kbSq === null) { cur.hidden = true; return; }
+  const pos = sqToDisplay(state.kbSq);
+  cur.hidden = false;
+  cur.style.left = (pos.col * 12.5) + '%';
+  cur.style.top = (pos.row * 12.5) + '%';
+}
+
+async function activateSquareByKeyboard(sq) {
+  const puzzleOpen = state.puzzle && !state.puzzle.solved && !state.puzzle.revealed;
+  if (!state.report && !puzzleOpen) {
+    if (state.puzzle) return;
+    if (state.game) toast('Analyze this game first, then you can try another move.');
+    return;
+  }
+  if (state.busy || state.variationBusy) return;
+  if (state.puzzle && state.puzzle.wrongUci) {
+    state.puzzle.wrongUci = '';
+    highlight();
+    drawArrows();
+  }
+  if (state.step !== null && typeof clearStepForInteraction === 'function') clearStepForInteraction();
+  const fen = currentPositionFen();
+  let moves;
+  try { moves = await ensureLegal(fen); } catch (err) { toast(err.message); return; }
+  if (currentPositionFen() !== fen || state.busy || state.variationBusy) return;
+  if (state.selectedSq !== null) {
+    const options = movesToSquare(moves, state.selectedSq, sq);
+    if (options.length) { chooseAndPlay(fen, state.selectedSq, sq, options); return; }
+  }
+  if (movesFromSquare(moves, sq).length > 0) {
+    state.selectedSq = state.selectedSq === sq ? null : sq;
+    paintSelection();
+    drawArrows();
+    if (state.selectedSq !== null) announce(sqName(sq) + ' selected');
+  } else {
+    state.selectedSq = null;
+    paintSelection();
+    drawArrows();
+  }
+}
+
+function boardKeydown(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const canMove = boardCanMove();
+  if (e.key === 'Escape') {
+    if (state.selectedSq !== null || state.kbSq !== null) {
+      state.selectedSq = null;
+      paintSelection();
+      drawArrows();
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
+  }
+  if (!canMove) return;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(e.key) >= 0) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (state.kbSq === null) state.kbSq = 52;
+    const pos = sqToDisplay(state.kbSq);
+    let col = pos.col;
+    let row = pos.row;
+    if (e.key === 'ArrowLeft') col -= 1;
+    else if (e.key === 'ArrowRight') col += 1;
+    else if (e.key === 'ArrowUp') row -= 1;
+    else row += 1;
+    col = Math.max(0, Math.min(7, col));
+    row = Math.max(0, Math.min(7, row));
+    state.kbSq = displayToSq(col, row);
+    paintKbCursor();
+    announce(sqName(state.kbSq));
+    return;
+  }
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (state.kbSq === null) state.kbSq = 52;
+    paintKbCursor();
+    activateSquareByKeyboard(state.kbSq);
   }
 }
 
@@ -2387,6 +2986,18 @@ function wire() {
     else playVariationMove(pending.fen, uci);
   });
   const board = $('#board');
+  board.addEventListener('focus', () => {
+    if (state.kbSq === null) state.kbSq = 52;
+    board.classList.add('kb-focus');
+    paintKbCursor();
+  });
+  board.addEventListener('blur', () => {
+    state.kbSq = null;
+    board.classList.remove('kb-focus');
+    const cur = $('#kbCursor');
+    if (cur) cur.hidden = true;
+  });
+  board.addEventListener('keydown', boardKeydown);
   board.addEventListener('pointerdown', beginBoardPress);
   window.addEventListener('pointermove', boardPointerMove);
   window.addEventListener('pointerup', boardPointerUp);
@@ -2406,12 +3017,73 @@ function wire() {
   $('#closeImport').addEventListener('click', () => { $('#importModal').hidden = true; });
   $('#cancelImport').addEventListener('click', () => { $('#importModal').hidden = true; });
   $('#doImport').addEventListener('click', doImport);
+  $('#importFiles').addEventListener('change', (e) => setImportFiles(e.target.files));
+  $('#importFolderBtn').addEventListener('click', () => $('#importFolder').click());
+  $('#importFolder').addEventListener('change', (e) => setImportFiles(e.target.files));
+  const drop = $('#importDrop');
+  ['dragenter', 'dragover'].forEach((name) => drop.addEventListener(name, (e) => {
+    e.preventDefault();
+    drop.classList.add('over');
+  }));
+  ['dragleave', 'drop'].forEach((name) => drop.addEventListener(name, (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+  }));
+  drop.addEventListener('drop', (e) => {
+    const files = e.dataTransfer ? e.dataTransfer.files : null;
+    if (files && files.length) setImportFiles(files);
+  });
+  drop.addEventListener('click', () => $('#importFiles').click());
   $('#puzzlesBtn').addEventListener('click', openPuzzles);
+  $('#openingsBtn').addEventListener('click', openOpenings);
+  $('#closeOpenings').addEventListener('click', () => { $('#openingsModal').hidden = true; });
+  $('#openingsModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) $('#openingsModal').hidden = true;
+  });
+  $('#openingsBody').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-opening]');
+    if (btn) startOpeningDrills(btn.dataset.opening);
+  });
   $('#puzzleAnswerBtn').addEventListener('click', revealPuzzle);
   $('#puzzleNextBtn').addEventListener('click', nextPuzzle);
   $('#puzzleExitBtn').addEventListener('click', exitPuzzle);
+  $('#retryBtn').addEventListener('click', retryReviewedMove);
+  $('#refreshOldBtn').addEventListener('click', () => startQueue('old'));
+  $('#queueBtn').addEventListener('click', () => startQueue('unreviewed'));
+  $('#queueOldBtn').addEventListener('click', () => startQueue('old'));
+  $('#queuePauseBtn').addEventListener('click', () => {
+    setQueuePaused(!(state.queue && state.queue.paused));
+  });
+  $('#queueStopBtn').addEventListener('click', stopQueue);
   $('#progressBtn').addEventListener('click', openProgress);
   $('#closeProgress').addEventListener('click', () => { $('#progressModal').hidden = true; });
+  $('#progressRange').addEventListener('change', () => { state.openingDetail = null; loadProgress(); });
+  $('#progressSite').addEventListener('change', () => { state.openingDetail = null; loadProgress(); });
+  $('#progressBody').addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-opening]');
+    if (openBtn) {
+      const name = openBtn.dataset.opening;
+      const list = (state.progressData && state.progressData.openings) || [];
+      const item = list.find((o) => o.name === name);
+      if (!item) return;
+      state.openingDetail = state.openingDetail && state.openingDetail.name === name ? null : item;
+      $('#progressBody').innerHTML = progressHtml(state.progressData);
+      return;
+    }
+    const gameBtn = e.target.closest('[data-game-id]');
+    if (gameBtn) {
+      $('#progressModal').hidden = true;
+      await selectGame(gameBtn.dataset.gameId);
+      ensureGameListed();
+      renderGames();
+    }
+  });
+  $('#backupBtn').addEventListener('click', backupData);
+  $('#restoreBtn').addEventListener('click', () => $('#restoreFile').click());
+  $('#restoreFile').addEventListener('change', (e) => {
+    restoreBackup(e.target.files && e.target.files[0]);
+  });
+  $('#cleanupBtn').addEventListener('click', cleanupData);
 
   $('#showBestBtn').addEventListener('click', async () => {
     if (!state.report) { toast('Analyze the game first.'); return; }
@@ -2491,6 +3163,7 @@ function wire() {
         e.target.tagName === 'TEXTAREA') return;
     if (e.key === 'Escape' && !$('#importModal').hidden) { $('#importModal').hidden = true; return; }
     if (e.key === 'Escape' && !$('#progressModal').hidden) { $('#progressModal').hidden = true; return; }
+    if (e.key === 'Escape' && !$('#openingsModal').hidden) { $('#openingsModal').hidden = true; return; }
     if (e.key === 'Escape') {
       if (state.pendingPromotion) {
         hidePromotionPicker();
@@ -2521,6 +3194,7 @@ function startPing() {
         if (info.openGame) await openExternalGame(info.openGame);
         else if (info.openError) toast(info.openError);
       }
+      if (info.queue) onQueueUpdate(info.queue);
       if (typeof info.syncSeq !== 'number') return;
       if (state.syncSeq === null) { state.syncSeq = info.syncSeq; return; }
       if (info.syncSeq === state.syncSeq) return;
@@ -2607,6 +3281,8 @@ async function init() {
     state.hasMore = boot.games.length < state.gamesTotal;
     state.syncSeq = typeof boot.syncSeq === 'number' ? boot.syncSeq : 0;
     state.openSeq = typeof boot.openSeq === 'number' ? boot.openSeq : 0;
+    state.queueSeq = boot.queue && typeof boot.queue.seq === 'number' ? boot.queue.seq : null;
+    if (boot.queue) updateQueueUi(boot.queue);
     setEngineChip(boot.engine);
     $('#depthSelect').value = String(boot.settings.depth || 18);
     renderGames();

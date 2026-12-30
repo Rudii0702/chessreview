@@ -188,7 +188,7 @@ def fetch_lichess(username, max_games=50, progress=None):
     if progress:
         progress("Downloading recent lichess games...")
     url = (
-        "https://lichess.org/api/games/user/%s?max=%d&pgnInJson=false&clocks=false"
+        "https://lichess.org/api/games/user/%s?max=%d&pgnInJson=false&clocks=true"
         "&evals=false&opening=true&moves=true&tags=true" % (urllib.parse.quote(username), int(max_games))
     )
     body = _get(url, accept="application/x-chess-pgn").decode("utf-8", "replace")

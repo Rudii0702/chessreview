@@ -67,7 +67,17 @@
       <div class="game-list" id="gameList"></div>
       <button class="btn ghost small load-more" id="loadMoreBtn" hidden>Load more games</button>
       <div class="side-actions">
+        <button class="btn ghost small" id="queueBtn">Review unreviewed</button>
+        <button class="btn ghost small" id="queueOldBtn" hidden>Refresh old reviews</button>
+        <div class="queue-status" id="queueStatus" hidden>
+          <span id="queueText"></span>
+          <div class="queue-actions">
+            <button class="btn ghost small" id="queuePauseBtn">Pause</button>
+            <button class="btn ghost small" id="queueStopBtn">Stop</button>
+          </div>
+        </div>
         <button class="btn ghost small" id="importBtn">Import PGN</button>
+        <button class="btn ghost small" id="openingsBtn">Practise openings</button>
         <button class="btn ghost small" id="puzzlesBtn">Practice mistakes</button>
       </div>
       <button class="btn sync" id="syncBtn">&#8635; Sync games</button>
@@ -82,13 +92,15 @@
           <div class="evalbar-white" id="evalWhite"></div>
           <div class="evalbar-label" id="evalLabel"></div>
         </div>
-        <div class="board" id="board">
+        <div class="board" id="board" tabindex="0" role="group" aria-label="Chess board. Use the arrow keys to move the cursor and Enter to select a square.">
           <div class="squares" id="squares"></div>
           <div class="pieces" id="pieces"></div>
           <svg class="overlay" id="overlayArrows" viewBox="0 0 8 8" preserveAspectRatio="none"></svg>
           <div class="board-badge" id="boardBadge"></div>
+          <div class="kb-cursor" id="kbCursor" hidden></div>
           <div class="promotion-picker" id="promotionPicker" hidden></div>
         </div>
+        <div class="sr-only" id="srStatus" aria-live="polite"></div>
       </div>
 
       <div class="player-row" id="playerBottom"></div>
@@ -108,7 +120,7 @@
         <button class="btn ghost small" id="exitVariationBtn" title="Return to the game">Back to game</button>
       </div>
       <div class="controls variation-bar puzzle-bar" id="puzzleBar" hidden>
-        <span class="variation-tag puzzle-tag">Puzzle</span>
+        <span class="variation-tag puzzle-tag" id="puzzleTag">Puzzle</span>
         <span class="variation-moves" id="puzzleStatus"></span>
         <button class="btn ghost small" id="puzzleAnswerBtn" title="Show the best move">Show answer</button>
         <button class="btn ghost small" id="puzzleNextBtn" title="Go to the next puzzle">Next</button>
@@ -140,6 +152,7 @@
         <div class="coach-actions" id="coachActions">
           <button class="btn ghost small" id="showBestBtn">Show best move</button>
           <button class="btn ghost small" id="explainBtn">Explain</button>
+          <button class="btn ghost small" id="retryBtn" hidden>Try this again</button>
         </div>
       </div>
 
@@ -151,13 +164,19 @@
             <button class="btn ghost small" id="exportPgnBtn" hidden title="Save an annotated PGN of this review">Export PGN</button>
           </span>
         </div>
+        <div class="old-review-note" id="oldReviewNote" hidden>
+          <span>This review was made by an older version. Labels may differ.</span>
+          <button type="button" class="btn ghost small" id="refreshOldBtn">Refresh review</button>
+        </div>
         <div class="accuracy-row" id="accuracyRow">
           <div class="acc empty">Analyze a game to see accuracy</div>
         </div>
         <div class="class-table" id="classTable"></div>
         <div class="review-verdict" id="reviewVerdict" hidden></div>
+        <div class="game-story" id="gameStory" hidden></div>
         <div class="key-moments" id="keyMoments" hidden></div>
         <div class="phase-accuracy" id="phaseAccuracy" hidden></div>
+        <div class="time-check" id="timeCheck" hidden></div>
         <div class="analyze-bar">
           <button class="btn primary" id="analyzeBtn">Analyze game</button>
           <button class="btn ghost small cancel-btn" id="cancelAnalyzeBtn" hidden>Cancel</button>
@@ -254,6 +273,7 @@
             <option value="walnut">Walnut</option>
             <option value="purple">Purple</option>
             <option value="ice">Ice</option>
+            <option value="contrast">High contrast (colour-blind friendly)</option>
           </select>
         </label>
         <label class="field">
@@ -280,6 +300,14 @@
         <p class="muted small" id="settingsEngineInfo"></p>
         <p class="muted small">Only your public games are downloaded. Nothing leaves this computer except the
           requests to chess.com and lichess.</p>
+        <div class="summary-head">Your data</div>
+        <div class="data-actions">
+          <button type="button" class="btn ghost small" id="backupBtn">Back up data</button>
+          <button type="button" class="btn ghost small" id="restoreBtn">Restore from backup</button>
+          <button type="button" class="btn ghost small" id="cleanupBtn">Clean up unused data</button>
+          <input type="file" id="restoreFile" accept=".zip,application/zip" hidden>
+        </div>
+        <p class="muted small">A backup is one zip file with your games, reviews and settings. Restoring it replaces what is here now.</p>
       </div>
       <div class="modal-foot">
         <button class="btn ghost" id="cancelSettings">Cancel</button>
@@ -295,12 +323,18 @@
         <button class="icon-btn" id="closeImport">&#10005;</button>
       </div>
       <div class="modal-body">
-        <p class="muted small" style="margin:0">Choose a PGN file, or paste PGN text below. Over-the-board games,
-          tournaments and other sites work too. Standard chess only.</p>
+        <p class="muted small" style="margin:0">Choose one or more PGN files, a folder, or paste PGN text below.
+          Drop files on the box. Over-the-board games, tournaments and other sites work too. Standard chess only.</p>
         <label class="field">
-          <span>PGN file</span>
-          <input type="file" id="importFile" accept=".pgn,application/x-chess-pgn,text/plain">
+          <span>PGN files</span>
+          <input type="file" id="importFiles" accept=".pgn,application/x-chess-pgn,text/plain" multiple>
         </label>
+        <div class="import-row">
+          <button type="button" class="btn ghost small" id="importFolderBtn">Choose a folder of PGNs</button>
+          <input type="file" id="importFolder" webkitdirectory hidden>
+        </div>
+        <div class="drop-zone" id="importDrop">Drop PGN files here</div>
+        <div class="muted small" id="importProgress" hidden></div>
         <label class="field">
           <span>or paste PGN text</span>
           <textarea id="importText" rows="7" placeholder='[Event "Club game"]&#10;[White "You"]&#10;[Black "Opponent"]&#10;&#10;1. e4 e5 2. Nf3 Nc6 ...'></textarea>
@@ -319,7 +353,35 @@
         <span>Your progress</span>
         <button class="icon-btn" id="closeProgress">&#10005;</button>
       </div>
+      <div class="progress-controls">
+        <label class="muted small">Show
+          <select id="progressRange">
+            <option value="0">All reviews</option>
+            <option value="10">Last 10</option>
+            <option value="30">Last 30</option>
+            <option value="100">Last 100</option>
+          </select>
+        </label>
+        <label class="muted small">Site
+          <select id="progressSite">
+            <option value="all">All sites</option>
+            <option value="chesscom">chess.com</option>
+            <option value="lichess">lichess</option>
+            <option value="import">Imported</option>
+          </select>
+        </label>
+      </div>
       <div class="modal-body" id="progressBody"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="openingsModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <span>Practise your openings</span>
+        <button class="icon-btn" id="closeOpenings">&#10005;</button>
+      </div>
+      <div class="modal-body" id="openingsBody"></div>
     </div>
   </div>
 

@@ -23,15 +23,31 @@ move list.
 
 ## Review tools
 
-- **Import and export PGN.** Import games from a `.pgn` file or pasted text, and
-  export a reviewed game as an annotated PGN with labels, comments and
-  evaluations.
+- **Import and export PGN.** Import one or more `.pgn` files, a folder of PGNs,
+  dropped files, or pasted text (up to 1000 games at a time). Export a reviewed
+  game as an annotated PGN with labels, comments and evaluations.
+- **Background queue.** Review all unreviewed games one after another in the
+  background, or refresh reviews made by an older version. Pause, resume or
+  stop the queue at any time.
 - **Practice mistakes.** Re-play positions from your own blunders, misses and
-  mistakes and try to find the best move.
-- **Progress.** See accuracy over time, results by colour and time control, and
-  openings where you score worst.
-- **Key moments.** Each review lists a few turning points and your accuracy in
-  the opening, middlegame and endgame.
+  mistakes. Any book move is accepted in opening drills. Puzzles remember your
+  answers and come back later, with due ones first.
+- **Practise openings.** Drill book moves from the openings where you score
+  worst, using positions from your own games.
+- **Try this again.** Practise a single mistake or blunder on the board without
+  leaving the game review.
+- **Progress.** Filter by last 10, 30 or 100 reviews and by site, compare your
+  recent form with earlier reviews, and open the games behind each opening.
+- **Game story and time check.** Each review has a short plain-English summary,
+  key moments, accuracy by phase, and a note about moves played with under 30
+  seconds left (when the PGN has clocks).
+- **Old reviews stay visible.** A review saved by an older version is marked
+  as old and can be refreshed with one click.
+- **Backup, restore and cleanup.** Save your games, reviews and settings as one
+  zip file, restore from a backup, and remove unused cached data.
+- **Keyboard and contrast.** Focus the board and use the arrow keys to move a
+  cursor and Enter to select a square. Pick the high-contrast board colours in
+  **Accounts & settings**.
 - **Cancel and resume.** Stop a long review and pick it up again later, even
   after closing the app.
 - **Review speed.** Choose Quiet, Balanced or Fast in **Accounts & settings**.
@@ -67,7 +83,9 @@ The app checks this repository's releases shortly after it starts. If there is a
 newer version it downloads it quietly, and installs it when you next close the app —
 the next launch is the new version. Nothing to click, nothing to reinstall. The
 update replaces the exe in `%LOCALAPPDATA%\Programs\ChessReview`, so the Start
-menu shortcut and the `chessreview:` link keep working without a change.
+menu shortcut and the `chessreview:` link keep working without a change. The
+previous exe is kept until the new one opens its window; if the new version does
+not start, the previous version is restored automatically.
 
 ## Open chess.com or lichess games from the browser
 
@@ -161,7 +179,8 @@ py app/main.py
 
 `vendor/stockfish/*.exe` is where the app looks for the engine. Any recent
 [official Stockfish](https://github.com/official-stockfish/Stockfish/releases)
-build works; the release workflow downloads the AVX2 Windows build automatically.
+build works; the release workflow downloads the latest x86-64 Windows build
+automatically.
 
 ## Releasing an update
 

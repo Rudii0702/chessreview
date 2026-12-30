@@ -11,8 +11,8 @@ import chess.pgn
 from labels import CLASS_LABEL
 
 SITE = "import"
-MAX_IMPORT_GAMES = 100
-MAX_PGN_CHARS = 8_000_000
+MAX_IMPORT_GAMES = 1000
+MAX_PGN_CHARS = 40_000_000
 
 # Standard PGN annotation glyphs for each label. Quiet good/book moves get none.
 NAG = {

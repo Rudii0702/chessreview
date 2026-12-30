@@ -55,7 +55,35 @@ CREATE TABLE IF NOT EXISTS settings (
     k TEXT PRIMARY KEY,
     v TEXT
 );
+
+-- Small per-game progress rows and puzzle positions, so Progress and puzzles
+-- do not parse every full review on each request.
+CREATE TABLE IF NOT EXISTS review_progress (
+    game_id TEXT PRIMARY KEY,
+    version INTEGER,
+    data    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_puzzles (
+    puzzle_id TEXT PRIMARY KEY,
+    game_id   TEXT,
+    played_at INTEGER,
+    data      TEXT
+);
+
+-- Solved/revealed puzzle results for spaced practice.
+CREATE TABLE IF NOT EXISTS puzzle_results (
+    puzzle_id TEXT PRIMARY KEY,
+    solved    INTEGER,
+    attempts  INTEGER,
+    last_seen INTEGER,
+    due_at    INTEGER
+);
 """
+
+# Bump when the cached progress/puzzle shape changes; cached rows are rebuilt
+# once from the saved reviews on the next request.
+CACHE_VERSION = 1
 
 
 def data_dir():
@@ -90,6 +118,13 @@ def init():
         _READY = True
 
 
+def after_restore():
+    """Forget the open flag so the restored file gets any missing tables."""
+    global _READY
+    _READY = False
+    init()
+
+
 # ---------------------------------------------------------------- games
 
 GAME_FIELDS = [
@@ -97,8 +132,11 @@ GAME_FIELDS = [
     "result", "time_class", "time_control", "played_at", "pgn", "eco", "opening", "user_color",
 ]
 
-_REVIEWED_SQL = ("(a.game_id IS NOT NULL AND "
-                 "COALESCE(json_extract(a.payload, '$.version'), 0) >= ?)")
+# Any saved review counts as reviewed, even an older-analyzer one: it stays
+# visible and is marked as old instead of vanishing from history.
+_REVIEWED_SQL = "(a.game_id IS NOT NULL)"
+_OLD_SQL = ("(a.game_id IS NOT NULL AND "
+            "COALESCE(json_extract(a.payload, '$.version'), 0) < ?)")
 
 
 def upsert_games(games):
@@ -163,9 +201,10 @@ def _game_filter_sql(site=None, query=None, result=None, color=None,
         args.append(time_class)
     if reviewed == "yes":
         where.append(_REVIEWED_SQL)
-        args.append(ANALYZER_VERSION)
     elif reviewed == "no":
         where.append("NOT " + _REVIEWED_SQL)
+    elif reviewed == "old":
+        where.append(_OLD_SQL)
         args.append(ANALYZER_VERSION)
     return where, args
 
@@ -194,14 +233,10 @@ def list_games(site=None, limit=100, query=None, offset=0, result=None, color=No
         rows = [dict(r) for r in conn.execute(sql, args)]
 
         for r in rows:
-            # A review from an older classifier is treated as missing, so the
-            # sidebar badge matches what the report card will actually show.
-            if (r.pop("ver", 0) or 0) < ANALYZER_VERSION:
-                r["analyzed"] = 0
-                r["acc_white"] = None
-                r["acc_black"] = None
-            else:
-                r["analyzed"] = 1 if r["analyzed"] else 0
+            r["analyzed"] = 1 if r["analyzed"] else 0
+            ver = int(r.pop("ver", 0) or 0)
+            # Older reviews still show, with a note that they are old.
+            r["old"] = 1 if (r["analyzed"] and ver < ANALYZER_VERSION) else 0
             r["partial"] = 1 if r.get("partial") else 0
         return rows
     finally:
@@ -235,12 +270,12 @@ def get_game(game_id):
             try:
                 payload = json.loads(a["payload"])
 
-                # Ignore reviews produced by an older classifier: showing them
-                # would silently keep stale labels on screen.
-                if payload.get("version", 0) >= ANALYZER_VERSION:
-                    game["analysis"] = payload
-                    game["analysis_depth"] = a["depth"]
-                    game["analyzed_at"] = a["created_at"]
+                game["analysis"] = payload
+                game["analysis_depth"] = a["depth"]
+                game["analyzed_at"] = a["created_at"]
+                # Old reviews stay visible, marked so the UI can say so.
+                if payload.get("version", 0) < ANALYZER_VERSION:
+                    game["analysisOld"] = True
             except ValueError:
                 pass
         p = conn.execute("SELECT 1 FROM partials WHERE game_id=?", (game_id,)).fetchone()
@@ -248,6 +283,36 @@ def get_game(game_id):
         return game
     finally:
         conn.close()
+
+
+def _cache_game(conn, game_id, payload):
+    """Write the compact progress and puzzle rows for one saved review."""
+    import stats as stats_mod
+
+    row = conn.execute(
+        "SELECT id, site, url, white, black, white_elo, black_elo, result, time_class,"
+        " time_control, played_at, eco, opening, user_color, pgn FROM games WHERE id=?",
+        (game_id,),
+    ).fetchone()
+    conn.execute("DELETE FROM review_progress WHERE game_id=?", (game_id,))
+    conn.execute("DELETE FROM review_puzzles WHERE game_id=?", (game_id,))
+    if not row:
+        return
+    game = dict(row)
+    game["analysis"] = payload
+    entry = stats_mod.progress_entry(game)
+    if entry:
+        conn.execute(
+            "INSERT INTO review_progress (game_id, version, data) VALUES (?,?,?)",
+            (game_id, int(payload.get("version") or 0), json.dumps(entry, separators=(",", ":"))),
+        )
+    for puzzle in stats_mod.puzzles_for_row(game):
+        conn.execute(
+            "INSERT OR REPLACE INTO review_puzzles (puzzle_id, game_id, played_at, data)"
+            " VALUES (?,?,?,?)",
+            (puzzle["id"], game_id, int(puzzle.get("played_at") or 0),
+             json.dumps(puzzle, separators=(",", ":"))),
+        )
 
 
 def save_analysis(game_id, payload, depth):
@@ -262,6 +327,7 @@ def save_analysis(game_id, payload, depth):
             " created_at=excluded.created_at, payload=excluded.payload",
             (game_id, int(depth), int(time.time()), json.dumps(payload, separators=(",", ":"))),
         )
+        _cache_game(conn, game_id, payload)
         conn.commit()
     finally:
         conn.close()
@@ -272,6 +338,8 @@ def delete_analysis(game_id):
     conn = connect()
     try:
         conn.execute("DELETE FROM analyses WHERE game_id=?", (game_id,))
+        conn.execute("DELETE FROM review_progress WHERE game_id=?", (game_id,))
+        conn.execute("DELETE FROM review_puzzles WHERE game_id=?", (game_id,))
         conn.commit()
     finally:
         conn.close()
@@ -284,7 +352,7 @@ def list_review_rows():
     try:
         rows = conn.execute(
             "SELECT g.id, g.site, g.url, g.white, g.black, g.white_elo, g.black_elo, g.result,"
-            " g.time_class, g.time_control, g.played_at, g.eco, g.opening, g.user_color,"
+            " g.time_class, g.time_control, g.played_at, g.eco, g.opening, g.user_color, g.pgn,"
             " a.payload"
             " FROM games g JOIN analyses a ON a.game_id = g.id"
             " ORDER BY g.played_at DESC, g.id DESC"
@@ -296,13 +364,164 @@ def list_review_rows():
                 payload = json.loads(item.pop("payload") or "{}")
             except ValueError:
                 continue
-            if payload.get("version", 0) < ANALYZER_VERSION:
+            if not isinstance(payload, dict):
                 continue
             item["analysis"] = payload
             out.append(item)
         return out
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------- review cache
+
+def ensure_review_cache():
+    """Build the compact progress/puzzle cache once, or after a cache bump."""
+    init()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT v FROM settings WHERE k='review.cache_v'").fetchone()
+        if row and str(row["v"]) == str(CACHE_VERSION):
+            return
+        conn.execute("DELETE FROM review_progress")
+        conn.execute("DELETE FROM review_puzzles")
+        items = conn.execute(
+            "SELECT g.id, g.site, g.url, g.white, g.black, g.white_elo, g.black_elo, g.result,"
+            " g.time_class, g.time_control, g.played_at, g.eco, g.opening, g.user_color, g.pgn,"
+            " a.payload FROM games g JOIN analyses a ON a.game_id = g.id"
+        ).fetchall()
+        for item in items:
+            try:
+                payload = json.loads(item["payload"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                _cache_game(conn, item["id"], payload)
+        conn.execute(
+            "INSERT INTO settings (k, v) VALUES ('review.cache_v', ?)"
+            " ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (str(CACHE_VERSION),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_progress_entries():
+    """Compact progress entries for every saved review (parsed from cache)."""
+    ensure_review_cache()
+    conn = connect()
+    try:
+        out = []
+        for row in conn.execute("SELECT data FROM review_progress"):
+            try:
+                entry = json.loads(row["data"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                out.append(entry)
+        return out
+    finally:
+        conn.close()
+
+
+def list_puzzle_items():
+    """Cached puzzle positions from every saved review."""
+    ensure_review_cache()
+    conn = connect()
+    try:
+        out = []
+        for row in conn.execute("SELECT data FROM review_puzzles"):
+            try:
+                item = json.loads(row["data"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                out.append(item)
+        return out
+    finally:
+        conn.close()
+
+
+def save_puzzle_result(puzzle_id, solved, now=None):
+    """Remember a solved or revealed puzzle and when it comes back."""
+    import time
+
+    init()
+    now = int(now if now is not None else time.time())
+    solved = 1 if solved else 0
+    # A solved puzzle returns after a week; a revealed one returns tomorrow.
+    due = now + (7 * 86400 if solved else 86400)
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO puzzle_results (puzzle_id, solved, attempts, last_seen, due_at)"
+            " VALUES (?,?,1,?,?)"
+            " ON CONFLICT(puzzle_id) DO UPDATE SET solved=excluded.solved,"
+            " attempts=attempts+1, last_seen=excluded.last_seen, due_at=excluded.due_at",
+            (str(puzzle_id), solved, now, due),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_puzzle_results():
+    init()
+    conn = connect()
+    try:
+        return {row["puzzle_id"]: {"solved": int(row["solved"] or 0),
+                                     "attempts": int(row["attempts"] or 0),
+                                     "last_seen": int(row["last_seen"] or 0),
+                                     "due_at": int(row["due_at"] or 0)}
+                for row in conn.execute("SELECT * FROM puzzle_results")}
+    finally:
+        conn.close()
+
+
+def cleanup_orphans():
+    """Remove saved rows whose game is gone and compact the database file."""
+    init()
+    conn = connect()
+    try:
+        removed = 0
+        statements = [
+            "DELETE FROM analyses WHERE game_id NOT IN (SELECT id FROM games)",
+            "DELETE FROM partials WHERE game_id NOT IN (SELECT id FROM games)",
+            "DELETE FROM review_progress WHERE game_id NOT IN (SELECT id FROM games)",
+            "DELETE FROM review_puzzles WHERE game_id NOT IN (SELECT id FROM games)",
+            "DELETE FROM review_progress WHERE game_id NOT IN (SELECT game_id FROM analyses)",
+            "DELETE FROM review_puzzles WHERE game_id NOT IN (SELECT game_id FROM analyses)",
+        ]
+        for sql in statements:
+            cur = conn.execute(sql)
+            removed += max(0, cur.rowcount)
+        conn.commit()
+        conn.execute("VACUUM")
+        return removed
+    finally:
+        conn.close()
+
+
+def backup_to(path):
+    """Write a consistent copy of the database to `path`."""
+    init()
+    src = connect()
+    dest = sqlite3.connect(path)
+    try:
+        src.backup(dest)
+    finally:
+        dest.close()
+        src.close()
+
+
+def restore_from(path):
+    """Replace the live database with a validated backup file."""
+    import shutil
+
+    init()
+    shutil.copyfile(path, db_path())
+    after_restore()
 
 
 # ---------------------------------------------------------------- partial reviews
